@@ -1,57 +1,65 @@
-# Personal Music App (Web + Android APK)
+# Sonata — Personal Music Player (Android APK)
 
-Monorepo aplikasi musik pribadi berbasis **TypeScript** (Web & Android) dengan backend **Python FastAPI + `ytmusicapi` + `yt-dlp`**.
+> **Catatan Penggunaan Pribadi (Personal Use Only)**  
+> Aplikasi ini dibuat dan digunakan **khusus untuk keperluan pribadi**, bukan untuk distribusi publik maupun tujuan komersial. Seluruh hak cipta konten audio, lirik, dan metadata tetap dimiliki oleh masing-masing pemilik aslinya.
+
+**Sonata** adalah aplikasi pemutar musik pribadi untuk Android (`.apk`) yang dibangun menggunakan **Expo / React Native + TypeScript** dalam struktur monorepo bersama Web Player dan layanan API pendukung.
+
+---
+
+## Fitur Utama
+
+- **Pemutaran Musik & Latar Belakang** — Mendukung pemutaran di background dengan kontrol notifikasi media (`react-native-track-player`), Mini Player dengan tombol Play/Pause & Next, serta layar Now Playing penuh.
+- **Pencarian & Eksplorasi** — Cari lagu, album, dan artis lengkap dengan riwayat pencarian, halaman detail album & artis, serta rekomendasi beranda dengan *pull-to-refresh*.
+- **Unduhan Offline** — Simpan lagu ke penyimpanan lokal HP agar dapat diputar kapan saja tanpa koneksi internet, lengkap dengan tombol Putar/Acak dan filter pencarian cepat.
+- **Koleksi & Playlist Pribadi** — Kelola Lagu Favorit, Artis Favorit, dan Playlist Pribadi (buat, ganti nama, hapus, unduh seluruh playlist, filter lagu, dan tombol Shuffle langsung).
+- **Kontrol Pemutaran Lanjutan** — Mode Shuffle, Smart Shuffle, Auto-Radio, Repeat (`Off` / `Semua` / `1 Lagu`), tampilan Lirik, Antrean (*Queue*), dan Sleep Timer.
+- **Personalisasi & Asisten AI** — Pilihan tema warna, mode tampilan teks (Romaji / Asli), serta AI Music Assistant berbasis Gemini (menggunakan API key pribadi).
+
+---
 
 ## Struktur Project
 
 ```text
-music-app/
-├── packages/shared/   # TypeScript types & MusicApiClient (dipakai Web & Android)
-├── services/api/      # Backend Python (FastAPI + ytmusicapi + yt-dlp)
+Sonata/
+├── apps/mobile/       # Aplikasi Android utama (Expo + React Native + TypeScript)
 ├── apps/web/          # Web Player (Vite + React + TypeScript)
-└── apps/mobile/       # Android App (Expo + React Native + TypeScript)
+├── packages/shared/   # Shared TypeScript types & API client
+└── services/api/      # Layanan backend opsional (FastAPI + ytmusicapi + yt-dlp)
 ```
 
 ---
 
-## 1. Jalankan Backend (`services/api`)
+## Build APK Android (Lokal)
+
+Pastikan **Java 17** dan **Android SDK** sudah terpasang di komputer:
 
 ```bash
-cd services/api
-.venv/bin/uvicorn main:app --host 0.0.0.0 --port 8787 --reload
+cd apps/mobile/android
+./gradlew assembleRelease -PreactNativeArchitectures=arm64-v8a
 ```
 
-Backend akan aktif di `http://localhost:8787` (dan bisa diakses dari HP di jaringan Wi-Fi yang sama lewat `http://<IP-PC-KAMU>:8787`).
+Hasil build APK tersedia di:
+```text
+apps/mobile/android/app/build/outputs/apk/release/app-release.apk
+```
 
 ---
 
-## 2. Jalankan Web Player (`apps/web`)
+## Mode Development
 
+### Mobile (`apps/mobile`)
+```bash
+npm run dev:mobile
+```
+
+### Web Player (`apps/web`)
 ```bash
 npm run dev:web
 ```
 
-Buka `http://localhost:5179`.  
-Jika backend berada di URL lain, buat file `apps/web/.env`:
-```env
-VITE_API_URL=http://localhost:8787
-```
-
----
-
-## 3. Jalankan & Build APK Android (`apps/mobile`)
-
-### Mode Development (Expo Go / Emulator)
+### Backend Opsional (`services/api`)
 ```bash
-npm run dev:mobile
+cd services/api
+.venv/bin/uvicorn main:app --host 0.0.0.0 --port 8787 --reload
 ```
-- Di **Android Emulator**, URL default `http://10.0.2.2:8787` langsung terhubung ke backend di PC.
-- Di **HP Android fisik**, masukkan IP LAN PC kamu (contoh `http://192.168.1.10:8787`) pada kolom URL Backend di bagian atas aplikasi.
-
-### Build File `.apk` (EAS Build)
-```bash
-cd apps/mobile
-npx eas login
-npx eas build --platform android --profile preview
-```
-Setelah selesai, EAS akan memberikan link download file **`.apk`** yang bisa langsung di-install di HP Android kamu.
