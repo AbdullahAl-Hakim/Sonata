@@ -1,0 +1,118 @@
+import type {
+  AlbumDetail,
+  AlbumSearchResponse,
+  ChartsResponse,
+  LyricsResponse,
+  RecommendationsResponse,
+  SearchResponse,
+  StreamInfo,
+} from './types';
+
+export class MusicApiClient {
+  private readonly baseUrl: string;
+
+  constructor(baseUrl: string) {
+    this.baseUrl = baseUrl.replace(/\/+$/, '');
+  }
+
+  private async getJson<T>(path: string, signal?: AbortSignal): Promise<T> {
+    const res = await fetch(`${this.baseUrl}${path}`, { signal });
+    if (!res.ok) {
+      const detail = await res.text().catch(() => res.statusText);
+      throw new Error(`API error (${res.status}): ${detail}`);
+    }
+    return (await res.json()) as T;
+  }
+
+  async health(signal?: AbortSignal): Promise<{ status: string }> {
+    return this.getJson<{ status: string }>('/api/health', signal);
+  }
+
+  async searchSongs(
+    query: string,
+    limit = 20,
+    signal?: AbortSignal,
+  ): Promise<SearchResponse> {
+    const params = new URLSearchParams({
+      q: query,
+      limit: String(limit),
+    });
+    return this.getJson<SearchResponse>(`/api/search?${params.toString()}`, signal);
+  }
+
+  async searchAlbums(
+    query: string,
+    limit = 16,
+    signal?: AbortSignal,
+  ): Promise<AlbumSearchResponse> {
+    const params = new URLSearchParams({
+      q: query,
+      limit: String(limit),
+    });
+    return this.getJson<AlbumSearchResponse>(
+      `/api/search/albums?${params.toString()}`,
+      signal,
+    );
+  }
+
+  async getAlbum(browseId: string, signal?: AbortSignal): Promise<AlbumDetail> {
+    return this.getJson<AlbumDetail>(
+      `/api/album/${encodeURIComponent(browseId)}`,
+      signal,
+    );
+  }
+
+  async getCharts(country = 'ID', signal?: AbortSignal): Promise<ChartsResponse> {
+    const params = new URLSearchParams({ country });
+    return this.getJson<ChartsResponse>(`/api/charts?${params.toString()}`, signal);
+  }
+
+  async getRecommendations(
+    seeds: string[],
+    limit = 18,
+    signal?: AbortSignal,
+  ): Promise<RecommendationsResponse> {
+    const params = new URLSearchParams({
+      seeds: seeds.join(','),
+      limit: String(limit),
+    });
+    return this.getJson<RecommendationsResponse>(
+      `/api/recommendations?${params.toString()}`,
+      signal,
+    );
+  }
+
+  async getLyrics(videoId: string, signal?: AbortSignal): Promise<LyricsResponse> {
+    return this.getJson<LyricsResponse>(
+      `/api/lyrics/${encodeURIComponent(videoId)}`,
+      signal,
+    );
+  }
+
+  async getStreamInfo(videoId: string, signal?: AbortSignal): Promise<StreamInfo> {
+    return this.getJson<StreamInfo>(
+      `/api/stream/${encodeURIComponent(videoId)}`,
+      signal,
+    );
+  }
+
+  /**
+   * Proxied audio endpoint with HTTP Range support so seeking works
+   * cleanly on both Web (<audio>) and Android without CORS issues.
+   */
+  getAudioUrl(videoId: string): string {
+    return `${this.baseUrl}/api/audio/${encodeURIComponent(videoId)}`;
+  }
+}
+
+export function formatArtists(artists: string[]): string {
+  return artists.length > 0 ? artists.join(', ') : 'Unknown Artist';
+}
+
+export function formatSeconds(seconds: number): string {
+  if (!Number.isFinite(seconds) || seconds < 0) return '0:00';
+  const total = Math.floor(seconds);
+  const mins = Math.floor(total / 60);
+  const secs = total % 60;
+  return `${mins}:${secs.toString().padStart(2, '0')}`;
+}

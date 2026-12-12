@@ -1,0 +1,2861 @@
+import React, { useEffect, useMemo, useRef, useState } from 'react';
+import {
+  ActivityIndicator,
+  Alert,
+  FlatList,
+  Image,
+  Modal,
+  PermissionsAndroid,
+  Platform,
+  SafeAreaView,
+  ScrollView,
+  StatusBar as RNStatusBar,
+  StyleSheet,
+  Text,
+  TextInput,
+  TouchableOpacity,
+  View,
+} from 'react-native';
+import { StatusBar } from 'expo-status-bar';
+import { Ionicons } from '@expo/vector-icons';
+import { State, usePlaybackState, useProgress } from 'react-native-track-player';
+import * as FileSystem from 'expo-file-system';
+import {
+  type AlbumDetail,
+  type AlbumSummary,
+  type Track,
+} from '@music-app/shared';
+import { musicController, type DownloadedTrack } from './src/musicController';
+import type { ArtistDetail, ArtistSummary } from './src/innertube';
+import {
+  loadPersistedAppData,
+  persistDownloads,
+  persistGeminiApiKey,
+  persistGeminiModel,
+  persistLiked,
+  persistPlaylists,
+  persistPlayStats,
+  persistRecentlyPlayed,
+  persistSavedArtists,
+  persistSearchHistory,
+  persistTextMode,
+  persistThemeId,
+  type CustomPlaylist,
+  type PlayStat,
+} from './src/storage';
+import { getThemeById, type SonataTheme, type ThemeId } from './src/themes';
+import { textLocalizer, type TextDisplayMode } from './src/textLocalizer';
+import { DEFAULT_GEMINI_MODEL } from './src/aiAssistant';
+import { SeekBar } from './src/components/SeekBar';
+import { TrackActionSheet } from './src/components/TrackActionSheet';
+import {
+  formatRemainingMs,
+  SleepTimerModal,
+} from './src/components/SleepTimerModal';
+import { PlaylistModal } from './src/components/PlaylistModal';
+import { SettingsModal } from './src/components/SettingsModal';
+import { AiAssistantModal } from './src/components/AiAssistantModal';
+
+const ANDROID_TOP_INSET =
+  Platform.OS === 'android' ? (RNStatusBar.currentHeight ?? 32) : 0;
+
+const DOWNLOAD_DIR = `${FileSystem.documentDirectory ?? ''}sonata_downloads/`;
+
+type TabKey = 'home' | 'search' | 'offline' | 'library';
+type NowPlayingView = 'cover' | 'lyrics' | 'queue';
+
+function formatBytes(bytes: number): string {
+  if (!bytes || bytes <= 0) return '';
+  const mb = bytes / (1024 * 1024);
+  return `${mb.toFixed(1)} MB`;
+}
+
+export default function App() {
+  const api = useMemo(() => musicController.getApi(), []);
+
+  const [themeId, setThemeId] = useState<ThemeId>('crimson');
+  const [textMode, setTextMode] = useState<TextDisplayMode>('romaji');
+  const [geminiApiKey, setGeminiApiKey] = useState('');
+  const [geminiModel, setGeminiModel] = useState(DEFAULT_GEMINI_MODEL);
+  const [, setLocTick] = useState(0);
+  const theme = useMemo(() => getThemeById(themeId), [themeId]);
+  const styles = useMemo(() => createStyles(theme), [theme]);
+
+  const dTitle = (txt?: string | null) =>
+    textLocalizer.localize(txt, textMode, 'title');
+  const dArtist = (txt?: string | null) =>
+    textLocalizer.localize(txt, textMode, 'artist');
+  const dArtists = (list: string[]) =>
+    textLocalizer.localizeArtists(list, textMode);
+
+  const [tab, setTab] = useState<TabKey>('home');
+  const [query, setQuery] = useState('');
+
+  const [recommendedTracks, setRecommendedTracks] = useState<Track[]>([]);
+  const [homeAlbums, setHomeAlbums] = useState<AlbumSummary[]>([]);
+  const [searchArtists, setSearchArtists] = useState<ArtistSummary[]>([]);
+  const [searchTracks, setSearchTracks] = useState<Track[]>([]);
+  const [searchAlbums, setSearchAlbums] = useState<AlbumSummary[]>([]);
+
+  const [activeAlbum, setActiveAlbum] = useState<AlbumDetail | null>(null);
+  const [albumLoading, setAlbumLoading] = useState(false);
+  const [activeArtist, setActiveArtist] = useState<ArtistDetail | null>(null);
+  const [artistLoading, setArtistLoading] = useState(false);
+
+  const [likedTracks, setLikedTracks] = useState<Track[]>([]);
+  const [downloads, setDownloads] = useState<Record<string, DownloadedTrack>>({});
+  const downloadsRef = useRef<Record<string, DownloadedTrack>>({});
+  downloadsRef.current = downloads;
+
+  const [downloadProgress, setDownloadProgress] = useState<Record<string, number>>({});
+  const [playStats, setPlayStats] = useState<Record<string, PlayStat>>({});
+  const [playlists, setPlaylists] = useState<CustomPlaylist[]>([]);
+  const [recentlyPlayed, setRecentlyPlayed] = useState<Track[]>([]);
+  const [searchHistory, setSearchHistory] = useState<string[]>([]);
+  const [savedArtists, setSavedArtists] = useState<ArtistSummary[]>([]);
+
+  // Library sub-views
+  const [activePlaylistId, setActivePlaylistId] = useState<string | null>(null);
+  const [viewingFavorites, setViewingFavorites] = useState(false);
+
+  const [loading, setLoading] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const [toast, setToast] = useState<string | null>(null);
+
+  // Modals & sheets
+  const [actionTrack, setActionTrack] = useState<{
+    track: Track;
+    playlistId?: string;
+  } | null>(null);
+  const [playlistModalState, setPlaylistModalState] = useState<{
+    visible: boolean;
+    track: Track | null;
+  }>({ visible: false, track: null });
+  const [sleepModalOpen, setSleepModalOpen] = useState(false);
+  const [settingsOpen, setSettingsOpen] = useState(false);
+  const [aiModalOpen, setAiModalOpen] = useState(false);
+
+  // Playback state synced with background TrackPlayer service
+  const [playerSnap, setPlayerSnap] = useState(() =>
+    musicController.getSnapshot(),
+  );
+  const playbackState = usePlaybackState();
+  const progress = useProgress(500);
+
+  // Fullscreen Now Playing modal
+  const [nowPlayingOpen, setNowPlayingOpen] = useState(false);
+  const [nowView, setNowView] = useState<NowPlayingView>('cover');
+  const [lyrics, setLyrics] = useState<string | null>(null);
+  const [lyricsLoading, setLyricsLoading] = useState(false);
+  const [, setSleepTick] = useState(0);
+
+  const currentTrack = playerSnap.currentTrack;
+  const playingOffline = playerSnap.playingOffline;
+  const isPlaying = playbackState.state === State.Playing;
+  const buffering =
+    playerSnap.buffering ||
+    playbackState.state === State.Buffering ||
+    playbackState.state === State.Loading;
+  const positionSec = Math.floor(progress.position || 0);
+  const durationSec = Math.floor(
+    progress.duration || currentTrack?.durationSeconds || 0,
+  );
+  const displayError = error || playerSnap.error;
+
+  const activePlaylist = useMemo(
+    () => playlists.find((p) => p.id === activePlaylistId) ?? null,
+    [playlists, activePlaylistId],
+  );
+
+  const likedIds = useMemo(
+    () => new Set(likedTracks.map((t) => t.videoId)),
+    [likedTracks],
+  );
+  const savedArtistIds = useMemo(
+    () => new Set(savedArtists.map((a) => a.browseId)),
+    [savedArtists],
+  );
+  const downloadedList = useMemo(
+    () =>
+      Object.values(downloads).sort((a, b) => b.downloadedAt - a.downloadedAt),
+    [downloads],
+  );
+
+  function showToast(msg: string) {
+    setToast(msg);
+    setTimeout(() => {
+      setToast((prev) => (prev === msg ? null : prev));
+    }, 2400);
+  }
+
+  // Sync downloads map with background controller
+  useEffect(() => {
+    musicController.setDownloads(downloads);
+  }, [downloads]);
+
+  // Tick sleep timer countdown badge while Now Playing is open
+  useEffect(() => {
+    if (!nowPlayingOpen || playerSnap.sleepTimerMode !== 'duration') return;
+    const id = setInterval(() => setSleepTick((t) => t + 1), 1000);
+    return () => clearInterval(id);
+  }, [nowPlayingOpen, playerSnap.sleepTimerMode]);
+
+  function recordPlay(track: Track) {
+    setPlayStats((prev) => {
+      const next = {
+        ...prev,
+        [track.videoId]: {
+          track,
+          count: (prev[track.videoId]?.count ?? 0) + 1,
+          lastPlayed: Date.now(),
+        },
+      };
+      persistPlayStats(next).catch(() => {});
+      return next;
+    });
+
+    setRecentlyPlayed((prev) => {
+      const next = [
+        track,
+        ...prev.filter((t) => t.videoId !== track.videoId),
+      ].slice(0, 20);
+      persistRecentlyPlayed(next).catch(() => {});
+      return next;
+    });
+  }
+
+  // Configure background TrackPlayer service, request Android 13+ notification permission, & load persisted state
+  useEffect(() => {
+    if (Platform.OS === 'android' && Number(Platform.Version) >= 33) {
+      PermissionsAndroid.request(
+        PermissionsAndroid.PERMISSIONS.POST_NOTIFICATIONS,
+      ).catch(() => {});
+    }
+
+    musicController.ensureSetup().catch(() => {});
+    musicController.setOnRecordPlay(recordPlay);
+    const unsub = musicController.subscribe(() => {
+      setPlayerSnap(musicController.getSnapshot());
+    });
+
+    textLocalizer.init().catch(() => {});
+    const unsubLoc = textLocalizer.subscribe(() => {
+      setLocTick((n) => n + 1);
+    });
+
+    loadPersistedAppData()
+      .then((data) => {
+        setLikedTracks(data.likedTracks);
+        setDownloads(data.downloads);
+        musicController.setDownloads(data.downloads);
+        setPlayStats(data.playStats);
+        setPlaylists(data.playlists);
+        setRecentlyPlayed(data.recentlyPlayed);
+        setSearchHistory(data.searchHistory);
+        setSavedArtists(data.savedArtists);
+        setThemeId(data.themeId);
+        setTextMode(data.textMode);
+        setGeminiApiKey(data.geminiApiKey);
+        setGeminiModel(data.geminiModel);
+      })
+      .catch(() => {});
+
+    return () => {
+      unsub();
+      unsubLoc();
+    };
+  }, []);
+
+  // Taste seeds for personalized recommendations
+  const seedKey = useMemo(() => {
+    const ranked = Object.values(playStats)
+      .sort((a, b) => b.count - a.count || b.lastPlayed - a.lastPlayed)
+      .map((s) => s.track.videoId);
+    const merged = Array.from(
+      new Set([...ranked, ...likedTracks.map((t) => t.videoId)]),
+    ).slice(0, 3);
+    return merged.join(',');
+  }, [playStats, likedTracks]);
+
+  // Load Home recommendations + diverse albums
+  useEffect(() => {
+    let cancelled = false;
+    setLoading(true);
+    setError(null);
+
+    const seedIds = seedKey ? seedKey.split(',').filter(Boolean) : [];
+
+    api
+      .getRecommendations(seedIds, 16)
+      .then(async (recRes) => {
+        if (cancelled) return;
+        setRecommendedTracks(recRes.tracks);
+
+        const artists: string[] = [];
+        const seen = new Set<string>();
+        for (const tr of recRes.tracks) {
+          const a = tr.artists[0]?.trim();
+          if (a && !seen.has(a.toLowerCase())) {
+            seen.add(a.toLowerCase());
+            artists.push(a);
+          }
+          if (artists.length >= 3) break;
+        }
+        const queries =
+          artists.length > 0
+            ? artists.map((a) => `${a} album`)
+            : ['jpop album', 'anime ost album'];
+
+        const batches = await Promise.all(
+          queries.map((q) =>
+            api.searchAlbums(q, 4).catch(() => ({ query: q, albums: [] })),
+          ),
+        );
+        if (cancelled) return;
+
+        const merged: AlbumSummary[] = [];
+        const seenAlb = new Set<string>();
+        const artistCount = new Map<string, number>();
+
+        for (let i = 0; i < 4; i++) {
+          for (const b of batches) {
+            const alb = b.albums[i];
+            if (!alb || seenAlb.has(alb.browseId)) continue;
+            const mainArtist = (alb.artists[0] || 'other').toLowerCase();
+            if ((artistCount.get(mainArtist) ?? 0) >= 2) continue;
+            seenAlb.add(alb.browseId);
+            artistCount.set(mainArtist, (artistCount.get(mainArtist) ?? 0) + 1);
+            merged.push(alb);
+          }
+        }
+        setHomeAlbums(merged);
+      })
+      .catch(() => {
+        if (!cancelled) {
+          setError(
+            'Mode Offline — tidak ada koneksi internet. Kamu tetap bisa memutar lagu di tab Unduhan.',
+          );
+        }
+      })
+      .finally(() => {
+        if (!cancelled) setLoading(false);
+      });
+
+    return () => {
+      cancelled = true;
+    };
+  }, [api, seedKey]);
+
+  // Fetch lyrics when lyrics view is toggled on
+  useEffect(() => {
+    if (nowView !== 'lyrics' || !currentTrack) return;
+    setLyricsLoading(true);
+    setLyrics(null);
+    api
+      .getLyrics(currentTrack.videoId)
+      .then((res) => setLyrics(res.lyrics))
+      .catch(() => setLyrics(null))
+      .finally(() => setLyricsLoading(false));
+  }, [api, currentTrack?.videoId, nowView]);
+
+  async function selectTheme(nextId: ThemeId) {
+    setThemeId(nextId);
+    await persistThemeId(nextId).catch(() => {});
+  }
+
+  async function selectTextMode(mode: TextDisplayMode) {
+    setTextMode(mode);
+    await persistTextMode(mode).catch(() => {});
+  }
+
+  async function saveGeminiKey(key: string) {
+    const trimmed = key.trim();
+    setGeminiApiKey(trimmed);
+    await persistGeminiApiKey(trimmed).catch(() => {});
+    showToast(trimmed ? 'Gemini API Key disimpan' : 'Gemini API Key dihapus');
+  }
+
+  async function selectGeminiModel(model: string) {
+    const clean = model.replace(/^models\//, '').trim() || DEFAULT_GEMINI_MODEL;
+    setGeminiModel(clean);
+    await persistGeminiModel(clean).catch(() => {});
+    showToast(`Model AI: ${clean}`);
+  }
+
+  function createPlaylistWithTracks(name: string, tracks: Track[]) {
+    const now = Date.now();
+    const newPl: CustomPlaylist = {
+      id: `pl_${now}_${Math.random().toString(36).slice(2, 6)}`,
+      name,
+      createdAt: now,
+      updatedAt: now,
+      tracks,
+    };
+    const next = [newPl, ...playlists];
+    setPlaylists(next);
+    persistPlaylists(next).catch(() => {});
+    setActiveAlbum(null);
+    setActiveArtist(null);
+    setTab('library');
+    setActivePlaylistId(newPl.id);
+    showToast(`Playlist "${name}" dibuat (${tracks.length} lagu)`);
+  }
+
+  function addTracksToPlaylist(playlistId: string, tracks: Track[]) {
+    const next = playlists.map((pl) => {
+      if (pl.id !== playlistId) return pl;
+      const existing = new Set(pl.tracks.map((t) => t.videoId));
+      const fresh = tracks.filter((t) => !existing.has(t.videoId));
+      return {
+        ...pl,
+        updatedAt: Date.now(),
+        tracks: [...pl.tracks, ...fresh],
+      };
+    });
+    setPlaylists(next);
+    persistPlaylists(next).catch(() => {});
+    const target = playlists.find((p) => p.id === playlistId);
+    showToast(`Ditambahkan ke "${target?.name ?? 'Playlist'}"`);
+  }
+
+  function addTracksToQueue(tracks: Track[]) {
+    for (const tr of tracks) {
+      musicController.addToQueue(tr);
+    }
+    showToast(`${tracks.length} lagu ditambahkan ke antrean`);
+  }
+
+  async function toggleLike(track: Track) {
+    const exists = likedTracks.some((t) => t.videoId === track.videoId);
+    const next = exists
+      ? likedTracks.filter((t) => t.videoId !== track.videoId)
+      : [track, ...likedTracks];
+    setLikedTracks(next);
+    await persistLiked(next).catch(() => {});
+    showToast(exists ? 'Dihapus dari Favorit' : 'Ditambahkan ke Favorit');
+  }
+
+  async function toggleSaveArtist(artist: ArtistDetail | ArtistSummary) {
+    const exists = savedArtists.some((a) => a.browseId === artist.browseId);
+    const summary: ArtistSummary = {
+      browseId: artist.browseId,
+      name: artist.name,
+      subscribers: artist.subscribers ?? null,
+      thumbnail: artist.thumbnail,
+    };
+    const next = exists
+      ? savedArtists.filter((a) => a.browseId !== artist.browseId)
+      : [summary, ...savedArtists];
+    setSavedArtists(next);
+    await persistSavedArtists(next).catch(() => {});
+    showToast(
+      exists
+        ? `${dArtist(artist.name)} dihapus dari Artis Favorit`
+        : `${dArtist(artist.name)} disimpan ke Artis Favorit`,
+    );
+  }
+
+  // Playlist management
+  function createPlaylist(name: string, initialTrack?: Track | null) {
+    const now = Date.now();
+    const newPl: CustomPlaylist = {
+      id: `pl_${now}_${Math.random().toString(36).slice(2, 6)}`,
+      name,
+      createdAt: now,
+      updatedAt: now,
+      tracks: initialTrack ? [initialTrack] : [],
+    };
+    const next = [newPl, ...playlists];
+    setPlaylists(next);
+    persistPlaylists(next).catch(() => {});
+    showToast(
+      initialTrack
+        ? `Playlist "${name}" dibuat & lagu ditambahkan`
+        : `Playlist "${name}" dibuat`,
+    );
+  }
+
+  function addTrackToPlaylist(playlistId: string, track: Track) {
+    const next = playlists.map((pl) => {
+      if (pl.id !== playlistId) return pl;
+      if (pl.tracks.some((t) => t.videoId === track.videoId)) return pl;
+      return {
+        ...pl,
+        updatedAt: Date.now(),
+        tracks: [...pl.tracks, track],
+      };
+    });
+    setPlaylists(next);
+    persistPlaylists(next).catch(() => {});
+    const target = playlists.find((p) => p.id === playlistId);
+    showToast(`Disimpan ke "${target?.name ?? 'Playlist'}"`);
+  }
+
+  function removeTrackFromPlaylist(playlistId: string, videoId: string) {
+    const next = playlists.map((pl) => {
+      if (pl.id !== playlistId) return pl;
+      return {
+        ...pl,
+        updatedAt: Date.now(),
+        tracks: pl.tracks.filter((t) => t.videoId !== videoId),
+      };
+    });
+    setPlaylists(next);
+    persistPlaylists(next).catch(() => {});
+    showToast('Lagu dihapus dari playlist');
+  }
+
+  function deletePlaylist(playlistId: string) {
+    const target = playlists.find((p) => p.id === playlistId);
+    Alert.alert(
+      'Hapus Playlist?',
+      `Playlist "${target?.name ?? ''}" akan dihapus permanen.`,
+      [
+        { text: 'Batal', style: 'cancel' },
+        {
+          text: 'Hapus',
+          style: 'destructive',
+          onPress: () => {
+            const next = playlists.filter((p) => p.id !== playlistId);
+            setPlaylists(next);
+            persistPlaylists(next).catch(() => {});
+            if (activePlaylistId === playlistId) setActivePlaylistId(null);
+            showToast('Playlist dihapus');
+          },
+        },
+      ],
+    );
+  }
+
+  async function playFromList(
+    list: Track[],
+    index: number,
+    options?: { shuffleNow?: boolean },
+  ) {
+    setError(null);
+    await musicController.playFromList(list, index, options);
+  }
+
+  async function togglePlay() {
+    await musicController.togglePlay();
+  }
+
+  async function playNext() {
+    await musicController.playNext();
+  }
+
+  async function playPrev() {
+    await musicController.playPrev();
+  }
+
+  async function downloadTrack(track: Track, silent = false) {
+    if (
+      downloadsRef.current[track.videoId] ||
+      downloadProgress[track.videoId] !== undefined
+    ) {
+      return;
+    }
+
+    try {
+      await FileSystem.makeDirectoryAsync(DOWNLOAD_DIR, { intermediates: true });
+      const safeId = track.videoId.replace(/[^a-zA-Z0-9_-]/g, '_');
+      const localUri = `${DOWNLOAD_DIR}${safeId}.m4a`;
+
+      setDownloadProgress((p) => ({ ...p, [track.videoId]: 0.05 }));
+
+      const stream = await api.resolveAudioStream(track.videoId);
+      const resumable = FileSystem.createDownloadResumable(
+        stream.url,
+        localUri,
+        { headers: stream.headers },
+        (prog) => {
+          if (prog.totalBytesExpectedToWrite > 0) {
+            const pct = prog.totalBytesWritten / prog.totalBytesExpectedToWrite;
+            setDownloadProgress((p) => ({ ...p, [track.videoId]: pct }));
+          }
+        },
+      );
+
+      const res = await resumable.downloadAsync();
+      if (!res || res.status >= 400) {
+        throw new Error(`Download gagal (${res?.status ?? 'network'})`);
+      }
+
+      const info = await FileSystem.getInfoAsync(res.uri);
+      const sizeBytes = info.exists && 'size' in info ? info.size : 0;
+
+      const nextDownloads: Record<string, DownloadedTrack> = {
+        ...downloadsRef.current,
+        [track.videoId]: {
+          track,
+          localUri: res.uri,
+          sizeBytes,
+          downloadedAt: Date.now(),
+        },
+      };
+
+      downloadsRef.current = nextDownloads;
+      setDownloads(nextDownloads);
+      await persistDownloads(nextDownloads);
+    } catch (err) {
+      if (!silent) {
+        Alert.alert(
+          'Gagal Unduh',
+          err instanceof Error ? err.message : 'Tidak dapat mengunduh lagu.',
+        );
+      }
+    } finally {
+      setDownloadProgress((p) => {
+        const copy = { ...p };
+        delete copy[track.videoId];
+        return copy;
+      });
+    }
+  }
+
+  async function downloadPlaylistAll(pl: CustomPlaylist) {
+    const pending = pl.tracks.filter((t) => !downloadsRef.current[t.videoId]);
+    if (pending.length === 0) {
+      showToast('Semua lagu sudah tersimpan offline');
+      return;
+    }
+    showToast(`Mengunduh ${pending.length} lagu...`);
+    for (const tr of pending) {
+      await downloadTrack(tr, true);
+    }
+    showToast(`Unduhan playlist "${pl.name}" selesai`);
+  }
+
+  async function deleteDownload(videoId: string) {
+    const item = downloads[videoId];
+    if (!item) return;
+    try {
+      await FileSystem.deleteAsync(item.localUri, { idempotent: true });
+    } catch {
+      // ignore
+    }
+    const next = { ...downloads };
+    delete next[videoId];
+    setDownloads(next);
+    await persistDownloads(next).catch(() => {});
+  }
+
+  async function handleSearch(overrideQuery?: string) {
+    const trimmed = (overrideQuery ?? query).trim();
+    if (!trimmed) return;
+    if (overrideQuery !== undefined) setQuery(trimmed);
+
+    const nextHist = [
+      trimmed,
+      ...searchHistory.filter((q) => q.toLowerCase() !== trimmed.toLowerCase()),
+    ].slice(0, 10);
+    setSearchHistory(nextHist);
+    persistSearchHistory(nextHist).catch(() => {});
+
+    setLoading(true);
+    setError(null);
+    try {
+      const [artistsRes, songsRes, albumsRes] = await Promise.all([
+        api.searchArtists(trimmed, 8).catch(() => ({ query: trimmed, artists: [] })),
+        api.searchSongs(trimmed, 25),
+        api.searchAlbums(trimmed, 10),
+      ]);
+      setSearchArtists(artistsRes.artists);
+      setSearchTracks(songsRes.tracks);
+      setSearchAlbums(albumsRes.albums);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Gagal mencari lagu');
+    } finally {
+      setLoading(false);
+    }
+  }
+
+  function removeSearchHistoryItem(item: string) {
+    const next = searchHistory.filter((q) => q !== item);
+    setSearchHistory(next);
+    persistSearchHistory(next).catch(() => {});
+  }
+
+  function clearSearchHistory() {
+    setSearchHistory([]);
+    persistSearchHistory([]).catch(() => {});
+  }
+
+  async function openAlbum(browseId: string) {
+    setAlbumLoading(true);
+    setActiveAlbum(null);
+    try {
+      const detail = await api.getAlbum(browseId);
+      setActiveAlbum(detail);
+    } catch (err) {
+      Alert.alert(
+        'Gagal membuka album',
+        err instanceof Error ? err.message : 'Periksa koneksi internet',
+      );
+    } finally {
+      setAlbumLoading(false);
+    }
+  }
+
+  async function openArtistById(browseId: string) {
+    setNowPlayingOpen(false);
+    setActiveAlbum(null);
+    setArtistLoading(true);
+    setActiveArtist(null);
+    try {
+      const detail = await api.getArtist(browseId);
+      setActiveArtist(detail);
+    } catch (err) {
+      Alert.alert(
+        'Gagal membuka artis',
+        err instanceof Error ? err.message : 'Periksa koneksi internet',
+      );
+    } finally {
+      setArtistLoading(false);
+    }
+  }
+
+  async function openArtistByName(artistName?: string | null) {
+    const clean = artistName?.trim();
+    if (!clean) return;
+    setNowPlayingOpen(false);
+    setActiveAlbum(null);
+    setArtistLoading(true);
+    setActiveArtist(null);
+    try {
+      const detail = await api.getArtistByName(clean);
+      setActiveArtist(detail);
+    } catch (err) {
+      Alert.alert(
+        'Gagal membuka artis',
+        err instanceof Error ? err.message : 'Periksa koneksi internet',
+      );
+    } finally {
+      setArtistLoading(false);
+    }
+  }
+
+  function renderTrackItem(
+    track: Track,
+    list: Track[],
+    index: number,
+    options?: { showDelete?: boolean; playlistId?: string },
+  ) {
+    const active = currentTrack?.videoId === track.videoId;
+    const isDownloaded = Boolean(downloads[track.videoId]);
+    const prog = downloadProgress[track.videoId];
+
+    return (
+      <TouchableOpacity
+        key={`${track.videoId}-${index}`}
+        style={[styles.trackRow, active && styles.trackRowActive]}
+        activeOpacity={0.75}
+        onPress={() => playFromList(list, index)}
+      >
+        <Image source={{ uri: track.thumbnail }} style={styles.thumb} />
+        <View style={styles.meta}>
+          <Text
+            style={[styles.title, active && styles.titleActive]}
+            numberOfLines={1}
+          >
+            {dTitle(track.title)}
+          </Text>
+          <Text style={styles.artist} numberOfLines={1}>
+            {dArtists(track.artists)}
+            {isDownloaded ? ' • Offline' : ''}
+          </Text>
+        </View>
+
+        {options?.showDelete ? (
+          <TouchableOpacity
+            style={styles.iconActionBtn}
+            onPress={() => deleteDownload(track.videoId)}
+          >
+            <Ionicons name="trash-outline" size={18} color={theme.danger} />
+          </TouchableOpacity>
+        ) : prog !== undefined ? (
+          <View style={styles.iconActionBtn}>
+            <Text style={styles.dlProgressTxt}>{Math.round(prog * 100)}%</Text>
+          </View>
+        ) : isDownloaded ? (
+          <View style={styles.iconActionBtn}>
+            <Ionicons name="checkmark-circle" size={18} color={theme.accent} />
+          </View>
+        ) : (
+          <TouchableOpacity
+            style={styles.iconActionBtn}
+            onPress={() => downloadTrack(track)}
+          >
+            <Ionicons
+              name="download-outline"
+              size={18}
+              color={theme.textSecondary}
+            />
+          </TouchableOpacity>
+        )}
+
+        <TouchableOpacity
+          style={styles.moreBtn}
+          onPress={() =>
+            setActionTrack({ track, playlistId: options?.playlistId })
+          }
+        >
+          <Ionicons
+            name="ellipsis-vertical"
+            size={17}
+            color={theme.textMuted}
+          />
+        </TouchableOpacity>
+      </TouchableOpacity>
+    );
+  }
+
+  const progressRatio =
+    durationSec > 0 ? Math.min(1, positionSec / durationSec) : 0;
+
+  const sleepBadge =
+    playerSnap.sleepTimerMode === 'end_of_track'
+      ? '1 lagu'
+      : playerSnap.sleepTimerMode === 'duration'
+        ? formatRemainingMs(playerSnap.sleepTimerEndsAt)
+        : '';
+
+  return (
+    <SafeAreaView style={styles.container}>
+      <StatusBar
+        style={theme.isLight ? 'dark' : 'light'}
+        backgroundColor={theme.headerBg}
+      />
+
+      {/* Top Header */}
+      <View style={styles.header}>
+        <View style={styles.brandRow}>
+          <View style={styles.brandBadge}>
+            <Ionicons name="disc" size={18} color={theme.accent} />
+          </View>
+          <Text style={styles.brand}>Sonata</Text>
+        </View>
+
+        <View style={styles.headerActions}>
+          <TouchableOpacity
+            style={styles.headerIconBtn}
+            onPress={() => setAiModalOpen(true)}
+          >
+            <Ionicons
+              name="sparkles-outline"
+              size={19}
+              color={theme.accent}
+            />
+          </TouchableOpacity>
+          <TouchableOpacity
+            style={styles.headerIconBtn}
+            onPress={() => {
+              setActiveAlbum(null);
+              setActiveArtist(null);
+              setActivePlaylistId(null);
+              setViewingFavorites(false);
+              setTab('search');
+            }}
+          >
+            <Ionicons name="search" size={20} color={theme.textSecondary} />
+          </TouchableOpacity>
+          <TouchableOpacity
+            style={styles.headerIconBtn}
+            onPress={() => setSettingsOpen(true)}
+          >
+            <Ionicons
+              name="settings-outline"
+              size={20}
+              color={theme.textSecondary}
+            />
+          </TouchableOpacity>
+        </View>
+      </View>
+
+      {displayError ? (
+        <View style={styles.errorBanner}>
+          <Text style={styles.errorTxt}>{displayError}</Text>
+          <TouchableOpacity
+            onPress={() => {
+              setError(null);
+              musicController.clearError();
+            }}
+          >
+            <Ionicons name="close" size={16} color={theme.dangerText} />
+          </TouchableOpacity>
+        </View>
+      ) : null}
+
+      {/* Main Content */}
+      <View style={styles.body}>
+        {activeAlbum || albumLoading ? (
+          <ScrollView contentContainerStyle={styles.scrollContent}>
+            <TouchableOpacity
+              style={styles.backBtn}
+              onPress={() => setActiveAlbum(null)}
+            >
+              <Ionicons name="arrow-back" size={18} color={theme.accent} />
+              <Text style={styles.backBtnTxt}>Kembali</Text>
+            </TouchableOpacity>
+
+            {albumLoading || !activeAlbum ? (
+              <ActivityIndicator
+                size="large"
+                color={theme.accent}
+                style={{ marginTop: 40 }}
+              />
+            ) : (
+              <>
+                <View style={styles.albumHero}>
+                  <Image
+                    source={{ uri: activeAlbum.thumbnail }}
+                    style={styles.albumHeroCover}
+                  />
+                  <Text style={styles.albumHeroTitle}>
+                    {dTitle(activeAlbum.title)}
+                  </Text>
+                  <TouchableOpacity
+                    activeOpacity={0.75}
+                    onPress={() => openArtistByName(activeAlbum.artists[0])}
+                  >
+                    <Text style={[styles.albumHeroSub, styles.clickableArtist]}>
+                      {dArtists(activeAlbum.artists)}
+                      {activeAlbum.year ? ` • ${activeAlbum.year}` : ''}
+                      {` • ${activeAlbum.tracks.length} lagu`}
+                    </Text>
+                  </TouchableOpacity>
+                  <View style={styles.heroBtnRow}>
+                    <TouchableOpacity
+                      style={styles.primaryBtn}
+                      onPress={() => playFromList(activeAlbum.tracks, 0)}
+                    >
+                      <Ionicons name="play" size={16} color={theme.onAccent} />
+                      <Text style={styles.primaryBtnTxt}>Putar</Text>
+                    </TouchableOpacity>
+                    <TouchableOpacity
+                      style={styles.secondaryBtn}
+                      onPress={() =>
+                        playFromList(activeAlbum.tracks, 0, {
+                          shuffleNow: true,
+                        })
+                      }
+                    >
+                      <Ionicons
+                        name="shuffle"
+                        size={16}
+                        color={theme.accent}
+                      />
+                      <Text style={styles.secondaryBtnTxt}>Acak</Text>
+                    </TouchableOpacity>
+                  </View>
+                </View>
+
+                {activeAlbum.tracks.map((tr, idx) =>
+                  renderTrackItem(tr, activeAlbum.tracks, idx),
+                )}
+              </>
+            )}
+          </ScrollView>
+        ) : activeArtist || artistLoading ? (
+          <ScrollView contentContainerStyle={styles.scrollContent}>
+            <TouchableOpacity
+              style={styles.backBtn}
+              onPress={() => setActiveArtist(null)}
+            >
+              <Ionicons name="arrow-back" size={18} color={theme.accent} />
+              <Text style={styles.backBtnTxt}>Kembali</Text>
+            </TouchableOpacity>
+
+            {artistLoading || !activeArtist ? (
+              <ActivityIndicator
+                size="large"
+                color={theme.accent}
+                style={{ marginTop: 40 }}
+              />
+            ) : (
+              <>
+                <View style={styles.albumHero}>
+                  {activeArtist.thumbnail ? (
+                    <Image
+                      source={{ uri: activeArtist.thumbnail }}
+                      style={styles.artistHeroAvatar}
+                    />
+                  ) : (
+                    <View
+                      style={[styles.artistHeroAvatar, styles.plCoverFallback]}
+                    >
+                      <Ionicons
+                        name="person"
+                        size={54}
+                        color={theme.accent}
+                      />
+                    </View>
+                  )}
+                  <Text style={styles.albumHeroTitle}>
+                    {dArtist(activeArtist.name)}
+                  </Text>
+                  {activeArtist.subscribers ? (
+                    <Text style={styles.albumHeroSub}>
+                      {activeArtist.subscribers}
+                    </Text>
+                  ) : null}
+
+                  <View style={styles.heroBtnRow}>
+                    {activeArtist.topTracks.length > 0 && (
+                      <>
+                        <TouchableOpacity
+                          style={styles.primaryBtn}
+                          onPress={() => playFromList(activeArtist.topTracks, 0)}
+                        >
+                          <Ionicons
+                            name="play"
+                            size={16}
+                            color={theme.onAccent}
+                          />
+                          <Text style={styles.primaryBtnTxt}>Putar</Text>
+                        </TouchableOpacity>
+                        <TouchableOpacity
+                          style={styles.secondaryBtn}
+                          onPress={() =>
+                            playFromList(activeArtist.topTracks, 0, {
+                              shuffleNow: true,
+                            })
+                          }
+                        >
+                          <Ionicons
+                            name="shuffle"
+                            size={16}
+                            color={theme.accent}
+                          />
+                          <Text style={styles.secondaryBtnTxt}>Acak</Text>
+                        </TouchableOpacity>
+                      </>
+                    )}
+                    <TouchableOpacity
+                      style={[
+                        styles.secondaryBtn,
+                        savedArtistIds.has(activeArtist.browseId) && {
+                          backgroundColor: theme.accentSoft,
+                          borderColor: theme.accentBorder,
+                        },
+                      ]}
+                      onPress={() => toggleSaveArtist(activeArtist)}
+                    >
+                      <Ionicons
+                        name={
+                          savedArtistIds.has(activeArtist.browseId)
+                            ? 'heart'
+                            : 'heart-outline'
+                        }
+                        size={16}
+                        color={theme.accent}
+                      />
+                      <Text
+                        style={[
+                          styles.secondaryBtnTxt,
+                          savedArtistIds.has(activeArtist.browseId) && {
+                            color: theme.accent,
+                          },
+                        ]}
+                      >
+                        {savedArtistIds.has(activeArtist.browseId)
+                          ? 'Disukai'
+                          : 'Sukai'}
+                      </Text>
+                    </TouchableOpacity>
+                  </View>
+                </View>
+
+                {activeArtist.topTracks.length > 0 && (
+                  <View style={styles.section}>
+                    <Text style={styles.sectionTitle}>Lagu Populer</Text>
+                    {activeArtist.topTracks.map((tr, idx) =>
+                      renderTrackItem(tr, activeArtist.topTracks, idx),
+                    )}
+                  </View>
+                )}
+
+                {activeArtist.albums.length > 0 && (
+                  <View style={styles.section}>
+                    <Text style={styles.sectionTitle}>Album & Single</Text>
+                    <ScrollView
+                      horizontal
+                      showsHorizontalScrollIndicator={false}
+                      contentContainerStyle={styles.albumScroll}
+                    >
+                      {activeArtist.albums.map((alb) => (
+                        <TouchableOpacity
+                          key={alb.browseId}
+                          style={styles.albumCard}
+                          activeOpacity={0.8}
+                          onPress={() => openAlbum(alb.browseId)}
+                        >
+                          <Image
+                            source={{ uri: alb.thumbnail }}
+                            style={styles.albumThumb}
+                          />
+                          <Text style={styles.albumTitle} numberOfLines={1}>
+                            {dTitle(alb.title)}
+                          </Text>
+                          <Text style={styles.albumArtist} numberOfLines={1}>
+                            {alb.year
+                              ? `${alb.type || 'Album'} • ${alb.year}`
+                              : alb.type || 'Album'}
+                          </Text>
+                        </TouchableOpacity>
+                      ))}
+                    </ScrollView>
+                  </View>
+                )}
+              </>
+            )}
+          </ScrollView>
+        ) : tab === 'home' ? (
+          <ScrollView contentContainerStyle={styles.scrollContent}>
+            {recentlyPlayed.length > 0 && (
+              <View style={styles.section}>
+                <Text style={styles.sectionTitle}>Baru Diputar</Text>
+                <ScrollView
+                  horizontal
+                  showsHorizontalScrollIndicator={false}
+                  contentContainerStyle={styles.albumScroll}
+                >
+                  {recentlyPlayed.slice(0, 12).map((tr, idx) => (
+                    <TouchableOpacity
+                      key={`recent-${tr.videoId}-${idx}`}
+                      style={styles.recentCard}
+                      activeOpacity={0.8}
+                      onPress={() => playFromList(recentlyPlayed, idx)}
+                    >
+                      <Image
+                        source={{ uri: tr.thumbnail }}
+                        style={styles.recentThumb}
+                      />
+                      <Text style={styles.albumTitle} numberOfLines={1}>
+                        {dTitle(tr.title)}
+                      </Text>
+                      <Text style={styles.albumArtist} numberOfLines={1}>
+                        {dArtists(tr.artists)}
+                      </Text>
+                    </TouchableOpacity>
+                  ))}
+                </ScrollView>
+              </View>
+            )}
+
+            {homeAlbums.length > 0 && (
+              <View style={styles.section}>
+                <Text style={styles.sectionTitle}>Pilihan Album</Text>
+                <ScrollView
+                  horizontal
+                  showsHorizontalScrollIndicator={false}
+                  contentContainerStyle={styles.albumScroll}
+                >
+                  {homeAlbums.map((alb) => (
+                    <TouchableOpacity
+                      key={alb.browseId}
+                      style={styles.albumCard}
+                      activeOpacity={0.8}
+                      onPress={() => openAlbum(alb.browseId)}
+                    >
+                      <Image
+                        source={{ uri: alb.thumbnail }}
+                        style={styles.albumThumb}
+                      />
+                      <Text style={styles.albumTitle} numberOfLines={1}>
+                        {dTitle(alb.title)}
+                      </Text>
+                      <Text style={styles.albumArtist} numberOfLines={1}>
+                        {dArtists(alb.artists)}
+                      </Text>
+                    </TouchableOpacity>
+                  ))}
+                </ScrollView>
+              </View>
+            )}
+
+            <View style={styles.section}>
+              <Text style={styles.sectionTitle}>Rekomendasi Untukmu</Text>
+              {loading && recommendedTracks.length === 0 ? (
+                <ActivityIndicator
+                  size="large"
+                  color={theme.accent}
+                  style={{ marginTop: 24 }}
+                />
+              ) : (
+                recommendedTracks.map((tr, idx) =>
+                  renderTrackItem(tr, recommendedTracks, idx),
+                )
+              )}
+            </View>
+          </ScrollView>
+        ) : tab === 'search' ? (
+          <ScrollView contentContainerStyle={styles.scrollContent}>
+            <View style={styles.searchRow}>
+              <View style={styles.searchBox}>
+                <Ionicons name="search" size={17} color={theme.textMuted} />
+                <TextInput
+                  style={styles.searchInput}
+                  value={query}
+                  onChangeText={setQuery}
+                  placeholder="Cari lagu, album, atau artis..."
+                  placeholderTextColor={theme.textMuted}
+                  returnKeyType="search"
+                  onSubmitEditing={() => handleSearch()}
+                />
+                {query.length > 0 && (
+                  <TouchableOpacity onPress={() => setQuery('')}>
+                    <Ionicons
+                      name="close-circle"
+                      size={17}
+                      color={theme.textMuted}
+                    />
+                  </TouchableOpacity>
+                )}
+              </View>
+              <TouchableOpacity
+                style={styles.searchBtn}
+                onPress={() => handleSearch()}
+              >
+                <Text style={styles.searchBtnTxt}>Cari</Text>
+              </TouchableOpacity>
+            </View>
+
+            {searchHistory.length > 0 &&
+              !loading &&
+              (query.trim().length === 0 ||
+                (searchTracks.length === 0 && searchAlbums.length === 0)) && (
+                <View style={styles.section}>
+                  <View style={styles.sectionHeaderRow}>
+                    <Text style={styles.sectionTitle}>Riwayat Pencarian</Text>
+                    <TouchableOpacity onPress={clearSearchHistory}>
+                      <Text style={styles.linkTxt}>Hapus semua</Text>
+                    </TouchableOpacity>
+                  </View>
+                  <View style={styles.chipWrap}>
+                    {searchHistory.map((item) => (
+                      <View key={item} style={styles.historyChip}>
+                        <TouchableOpacity
+                          style={styles.historyChipMain}
+                          onPress={() => handleSearch(item)}
+                        >
+                          <Ionicons
+                            name="time-outline"
+                            size={14}
+                            color={theme.textMuted}
+                          />
+                          <Text style={styles.historyChipTxt}>{item}</Text>
+                        </TouchableOpacity>
+                        <TouchableOpacity
+                          onPress={() => removeSearchHistoryItem(item)}
+                        >
+                          <Ionicons
+                            name="close"
+                            size={14}
+                            color={theme.textMuted}
+                          />
+                        </TouchableOpacity>
+                      </View>
+                    ))}
+                  </View>
+                </View>
+              )}
+
+            {loading ? (
+              <ActivityIndicator
+                size="large"
+                color={theme.accent}
+                style={{ marginTop: 28 }}
+              />
+            ) : (
+              <>
+                {searchArtists.length > 0 && (
+                  <View style={styles.section}>
+                    <Text style={styles.sectionTitle}>Artis</Text>
+                    <ScrollView
+                      horizontal
+                      showsHorizontalScrollIndicator={false}
+                      contentContainerStyle={styles.albumScroll}
+                    >
+                      {searchArtists.map((art) => (
+                        <TouchableOpacity
+                          key={art.browseId}
+                          style={styles.artistCard}
+                          activeOpacity={0.8}
+                          onPress={() => openArtistById(art.browseId)}
+                        >
+                          {art.thumbnail ? (
+                            <Image
+                              source={{ uri: art.thumbnail }}
+                              style={styles.artistAvatar}
+                            />
+                          ) : (
+                            <View
+                              style={[
+                                styles.artistAvatar,
+                                styles.plCoverFallback,
+                              ]}
+                            >
+                              <Ionicons
+                                name="person"
+                                size={32}
+                                color={theme.accent}
+                              />
+                            </View>
+                          )}
+                          <Text
+                            style={[styles.albumTitle, { textAlign: 'center' }]}
+                            numberOfLines={1}
+                          >
+                            {dArtist(art.name)}
+                          </Text>
+                          {art.subscribers ? (
+                            <Text
+                              style={[
+                                styles.albumArtist,
+                                { textAlign: 'center' },
+                              ]}
+                              numberOfLines={1}
+                            >
+                              {art.subscribers}
+                            </Text>
+                          ) : null}
+                        </TouchableOpacity>
+                      ))}
+                    </ScrollView>
+                  </View>
+                )}
+
+                {searchAlbums.length > 0 && (
+                  <View style={styles.section}>
+                    <Text style={styles.sectionTitle}>Album</Text>
+                    <ScrollView
+                      horizontal
+                      showsHorizontalScrollIndicator={false}
+                      contentContainerStyle={styles.albumScroll}
+                    >
+                      {searchAlbums.map((alb) => (
+                        <TouchableOpacity
+                          key={alb.browseId}
+                          style={styles.albumCard}
+                          onPress={() => openAlbum(alb.browseId)}
+                        >
+                          <Image
+                            source={{ uri: alb.thumbnail }}
+                            style={styles.albumThumb}
+                          />
+                          <Text style={styles.albumTitle} numberOfLines={1}>
+                            {dTitle(alb.title)}
+                          </Text>
+                          <Text style={styles.albumArtist} numberOfLines={1}>
+                            {dArtists(alb.artists)}
+                          </Text>
+                        </TouchableOpacity>
+                      ))}
+                    </ScrollView>
+                  </View>
+                )}
+
+                {searchTracks.length > 0 && (
+                  <View style={styles.section}>
+                    <Text style={styles.sectionTitle}>Lagu</Text>
+                    {searchTracks.map((tr, idx) =>
+                      renderTrackItem(tr, searchTracks, idx),
+                    )}
+                  </View>
+                )}
+              </>
+            )}
+          </ScrollView>
+        ) : tab === 'offline' ? (
+          <FlatList
+            data={downloadedList}
+            keyExtractor={(item) => item.track.videoId}
+            contentContainerStyle={styles.scrollContent}
+            ListHeaderComponent={
+              <View style={styles.section}>
+                <Text style={styles.sectionTitle}>
+                  Unduhan Offline ({downloadedList.length})
+                </Text>
+                <Text style={styles.helperTxt}>
+                  Tersimpan di penyimpanan HP dan dapat diputar tanpa internet.
+                </Text>
+              </View>
+            }
+            ListEmptyComponent={
+              <Text style={styles.emptyTxt}>
+                Belum ada lagu diunduh. Tekan ikon unduh pada lagu mana pun
+                untuk menyimpannya secara offline.
+              </Text>
+            }
+            renderItem={({ item, index }) => (
+              <View>
+                {renderTrackItem(
+                  item.track,
+                  downloadedList.map((d) => d.track),
+                  index,
+                  { showDelete: true },
+                )}
+                {item.sizeBytes > 0 && (
+                  <Text style={styles.sizeHint}>
+                    Tersimpan lokal • {formatBytes(item.sizeBytes)}
+                  </Text>
+                )}
+              </View>
+            )}
+          />
+        ) : activePlaylist ? (
+          <ScrollView contentContainerStyle={styles.scrollContent}>
+            <View style={styles.sectionHeaderRow}>
+              <TouchableOpacity
+                style={styles.backBtn}
+                onPress={() => setActivePlaylistId(null)}
+              >
+                <Ionicons name="arrow-back" size={18} color={theme.accent} />
+                <Text style={styles.backBtnTxt}>Koleksi</Text>
+              </TouchableOpacity>
+              <TouchableOpacity
+                onPress={() => deletePlaylist(activePlaylist.id)}
+              >
+                <Ionicons
+                  name="trash-outline"
+                  size={20}
+                  color={theme.danger}
+                />
+              </TouchableOpacity>
+            </View>
+
+            <View style={styles.albumHero}>
+              {activePlaylist.tracks[0]?.thumbnail ? (
+                <Image
+                  source={{ uri: activePlaylist.tracks[0].thumbnail }}
+                  style={styles.albumHeroCover}
+                />
+              ) : (
+                <View style={[styles.albumHeroCover, styles.plCoverFallback]}>
+                  <Ionicons
+                    name="musical-notes"
+                    size={54}
+                    color={theme.accent}
+                  />
+                </View>
+              )}
+              <Text style={styles.albumHeroTitle}>{activePlaylist.name}</Text>
+              <Text style={styles.albumHeroSub}>
+                {activePlaylist.tracks.length} lagu
+              </Text>
+
+              {activePlaylist.tracks.length > 0 && (
+                <View style={styles.heroBtnRow}>
+                  <TouchableOpacity
+                    style={styles.primaryBtn}
+                    onPress={() => playFromList(activePlaylist.tracks, 0)}
+                  >
+                    <Ionicons name="play" size={16} color={theme.onAccent} />
+                    <Text style={styles.primaryBtnTxt}>Putar</Text>
+                  </TouchableOpacity>
+                  <TouchableOpacity
+                    style={styles.secondaryBtn}
+                    onPress={() =>
+                      playFromList(activePlaylist.tracks, 0, {
+                        shuffleNow: true,
+                      })
+                    }
+                  >
+                    <Ionicons name="shuffle" size={16} color={theme.accent} />
+                    <Text style={styles.secondaryBtnTxt}>Acak</Text>
+                  </TouchableOpacity>
+                  <TouchableOpacity
+                    style={styles.secondaryBtn}
+                    onPress={() => downloadPlaylistAll(activePlaylist)}
+                  >
+                    <Ionicons
+                      name="download-outline"
+                      size={16}
+                      color={theme.accent}
+                    />
+                    <Text style={styles.secondaryBtnTxt}>Unduh</Text>
+                  </TouchableOpacity>
+                </View>
+              )}
+            </View>
+
+            {activePlaylist.tracks.length === 0 ? (
+              <Text style={styles.emptyTxt}>
+                Playlist masih kosong. Tekan ikon titik tiga (⋮) di lagu mana
+                pun lalu pilih "Tambah ke Playlist".
+              </Text>
+            ) : (
+              activePlaylist.tracks.map((tr, idx) =>
+                renderTrackItem(tr, activePlaylist.tracks, idx, {
+                  playlistId: activePlaylist.id,
+                }),
+              )
+            )}
+          </ScrollView>
+        ) : viewingFavorites ? (
+          <FlatList
+            data={likedTracks}
+            keyExtractor={(item) => item.videoId}
+            contentContainerStyle={styles.scrollContent}
+            ListHeaderComponent={
+              <View>
+                <TouchableOpacity
+                  style={styles.backBtn}
+                  onPress={() => setViewingFavorites(false)}
+                >
+                  <Ionicons name="arrow-back" size={18} color={theme.accent} />
+                  <Text style={styles.backBtnTxt}>Koleksi</Text>
+                </TouchableOpacity>
+                <Text style={[styles.sectionTitle, { marginBottom: 12 }]}>
+                  Lagu Favorit ({likedTracks.length})
+                </Text>
+              </View>
+            }
+            ListEmptyComponent={
+              <Text style={styles.emptyTxt}>
+                Belum ada lagu favorit. Buka layar Diputar lalu tekan ikon hati.
+              </Text>
+            }
+            renderItem={({ item, index }) =>
+              renderTrackItem(item, likedTracks, index)
+            }
+          />
+        ) : (
+          <ScrollView contentContainerStyle={styles.scrollContent}>
+            <View style={styles.sectionHeaderRow}>
+              <Text style={styles.sectionTitle}>Koleksi Kamu</Text>
+              <TouchableOpacity
+                style={styles.smallAccentBtn}
+                onPress={() =>
+                  setPlaylistModalState({ visible: true, track: null })
+                }
+              >
+                <Ionicons name="add" size={16} color={theme.onAccent} />
+                <Text style={styles.smallAccentBtnTxt}>Buat Playlist</Text>
+              </TouchableOpacity>
+            </View>
+
+            {/* Favorites Shortcut Card */}
+            <TouchableOpacity
+              style={styles.libraryCard}
+              activeOpacity={0.8}
+              onPress={() => setViewingFavorites(true)}
+            >
+              <View style={[styles.libraryIconBox, { backgroundColor: theme.accentSoft }]}>
+                <Ionicons name="heart" size={24} color={theme.accent} />
+              </View>
+              <View style={{ flex: 1 }}>
+                <Text style={styles.title}>Lagu Favorit</Text>
+                <Text style={styles.artist}>{likedTracks.length} lagu</Text>
+              </View>
+              <Ionicons
+                name="chevron-forward"
+                size={18}
+                color={theme.textMuted}
+              />
+            </TouchableOpacity>
+
+            {/* Favorite Artists Section */}
+            {savedArtists.length > 0 && (
+              <View style={{ marginTop: 14, marginBottom: 4 }}>
+                <Text style={styles.subSectionTitle}>
+                  Artis Favorit ({savedArtists.length})
+                </Text>
+                <ScrollView
+                  horizontal
+                  showsHorizontalScrollIndicator={false}
+                  contentContainerStyle={styles.albumScroll}
+                >
+                  {savedArtists.map((art) => (
+                    <TouchableOpacity
+                      key={art.browseId}
+                      style={styles.artistCard}
+                      activeOpacity={0.8}
+                      onPress={() =>
+                        art.browseId.startsWith('search_')
+                          ? openArtistByName(art.name)
+                          : openArtistById(art.browseId)
+                      }
+                    >
+                      {art.thumbnail ? (
+                        <Image
+                          source={{ uri: art.thumbnail }}
+                          style={styles.artistAvatar}
+                        />
+                      ) : (
+                        <View
+                          style={[
+                            styles.artistAvatar,
+                            styles.plCoverFallback,
+                          ]}
+                        >
+                          <Ionicons
+                            name="person"
+                            size={32}
+                            color={theme.accent}
+                          />
+                        </View>
+                      )}
+                      <Text
+                        style={[styles.albumTitle, { textAlign: 'center' }]}
+                        numberOfLines={1}
+                      >
+                        {dArtist(art.name)}
+                      </Text>
+                    </TouchableOpacity>
+                  ))}
+                </ScrollView>
+              </View>
+            )}
+
+            <Text style={[styles.subSectionTitle, { marginTop: 18 }]}>
+              Playlist Pribadi ({playlists.length})
+            </Text>
+
+            {playlists.length === 0 ? (
+              <Text style={styles.emptyTxt}>
+                Belum ada playlist pribadi. Tekan "Buat Playlist" di atas untuk
+                mulai mengelompokkan lagu favoritmu.
+              </Text>
+            ) : (
+              playlists.map((pl) => (
+                <TouchableOpacity
+                  key={pl.id}
+                  style={styles.libraryCard}
+                  activeOpacity={0.8}
+                  onPress={() => setActivePlaylistId(pl.id)}
+                >
+                  {pl.tracks[0]?.thumbnail ? (
+                    <Image
+                      source={{ uri: pl.tracks[0].thumbnail }}
+                      style={styles.libraryThumb}
+                    />
+                  ) : (
+                    <View
+                      style={[
+                        styles.libraryIconBox,
+                        { backgroundColor: theme.surfaceAlt },
+                      ]}
+                    >
+                      <Ionicons
+                        name="musical-notes"
+                        size={22}
+                        color={theme.accent}
+                      />
+                    </View>
+                  )}
+                  <View style={{ flex: 1 }}>
+                    <Text style={styles.title} numberOfLines={1}>
+                      {pl.name}
+                    </Text>
+                    <Text style={styles.artist}>{pl.tracks.length} lagu</Text>
+                  </View>
+                  <Ionicons
+                    name="chevron-forward"
+                    size={18}
+                    color={theme.textMuted}
+                  />
+                </TouchableOpacity>
+              ))
+            )}
+          </ScrollView>
+        )}
+      </View>
+
+      {/* Toast Feedback */}
+      {toast ? (
+        <View style={styles.toastBox} pointerEvents="none">
+          <Text style={styles.toastTxt}>{toast}</Text>
+        </View>
+      ) : null}
+
+      {/* Mini Player */}
+      {currentTrack ? (
+        <TouchableOpacity
+          style={styles.miniPlayer}
+          activeOpacity={0.92}
+          onPress={() => setNowPlayingOpen(true)}
+        >
+          <View style={styles.miniProgressTrack}>
+            <View
+              style={[
+                styles.miniProgressFill,
+                { width: `${Math.round(progressRatio * 100)}%` },
+              ]}
+            />
+          </View>
+          <View style={styles.miniRow}>
+            <Image
+              source={{ uri: currentTrack.thumbnail }}
+              style={styles.miniThumb}
+            />
+            <View style={styles.meta}>
+              <Text style={styles.title} numberOfLines={1}>
+                {dTitle(currentTrack.title)}
+              </Text>
+              <Text style={styles.artist} numberOfLines={1}>
+                {dArtists(currentTrack.artists)}
+                {playingOffline ? ' • Offline' : ''}
+              </Text>
+            </View>
+            <TouchableOpacity style={styles.miniPlayBtn} onPress={togglePlay}>
+              {buffering ? (
+                <ActivityIndicator size="small" color={theme.onAccent} />
+              ) : (
+                <Ionicons
+                  name={isPlaying ? 'pause' : 'play'}
+                  size={18}
+                  color={theme.onAccent}
+                  style={!isPlaying ? { marginLeft: 2 } : undefined}
+                />
+              )}
+            </TouchableOpacity>
+          </View>
+        </TouchableOpacity>
+      ) : null}
+
+      {/* Bottom Tab Navigation */}
+      <View style={styles.tabBar}>
+        {(
+          [
+            {
+              key: 'home',
+              label: 'Beranda',
+              icon: 'home',
+              iconOff: 'home-outline',
+            },
+            {
+              key: 'search',
+              label: 'Cari',
+              icon: 'search',
+              iconOff: 'search-outline',
+            },
+            {
+              key: 'offline',
+              label:
+                downloadedList.length > 0
+                  ? `Unduhan (${downloadedList.length})`
+                  : 'Unduhan',
+              icon: 'cloud-download',
+              iconOff: 'cloud-download-outline',
+            },
+            {
+              key: 'library',
+              label: 'Koleksi',
+              icon: 'library',
+              iconOff: 'library-outline',
+            },
+          ] as const
+        ).map((item) => {
+          const isActive = tab === item.key && !activeAlbum && !activeArtist;
+          return (
+            <TouchableOpacity
+              key={item.key}
+              style={styles.tabItem}
+              onPress={() => {
+                setActiveAlbum(null);
+                setActiveArtist(null);
+                if (item.key !== 'library') {
+                  setActivePlaylistId(null);
+                  setViewingFavorites(false);
+                }
+                setTab(item.key);
+              }}
+            >
+              <Ionicons
+                name={isActive ? item.icon : item.iconOff}
+                size={21}
+                color={isActive ? theme.accent : theme.textMuted}
+              />
+              <Text
+                style={[styles.tabLabel, isActive && styles.tabLabelActive]}
+              >
+                {item.label}
+              </Text>
+            </TouchableOpacity>
+          );
+        })}
+      </View>
+
+      {/* Fullscreen Now Playing Modal */}
+      <Modal
+        visible={nowPlayingOpen && Boolean(currentTrack)}
+        animationType="slide"
+        onRequestClose={() => setNowPlayingOpen(false)}
+      >
+        {currentTrack && (
+          <SafeAreaView style={styles.modalContainer}>
+            <View style={styles.modalHeader}>
+              <TouchableOpacity
+                style={styles.modalIconBtn}
+                onPress={() => setNowPlayingOpen(false)}
+              >
+                <Ionicons name="chevron-down" size={24} color={theme.text} />
+              </TouchableOpacity>
+              <Text style={styles.modalHeaderTitle}>
+                {playingOffline ? 'Memutar Offline' : 'Sedang Diputar'}
+              </Text>
+              <TouchableOpacity
+                style={styles.modalIconBtn}
+                onPress={() => setActionTrack({ track: currentTrack })}
+              >
+                <Ionicons
+                  name="ellipsis-horizontal"
+                  size={22}
+                  color={theme.text}
+                />
+              </TouchableOpacity>
+            </View>
+
+            {nowView === 'lyrics' ? (
+              <ScrollView contentContainerStyle={styles.lyricsBox}>
+                {lyricsLoading ? (
+                  <ActivityIndicator color={theme.accent} />
+                ) : lyrics ? (
+                  <Text style={styles.lyricsTxt}>{lyrics}</Text>
+                ) : (
+                  <Text style={styles.emptyTxt}>
+                    Lirik tidak tersedia untuk lagu ini.
+                  </Text>
+                )}
+              </ScrollView>
+            ) : nowView === 'queue' ? (
+              <View style={styles.queueWrap}>
+                <View style={styles.queueHeader}>
+                  <Text style={styles.sectionTitle}>
+                    Antrean ({playerSnap.queue.length})
+                  </Text>
+                  <TouchableOpacity
+                    style={[
+                      styles.radioPill,
+                      playerSnap.autoRadio && styles.radioPillActive,
+                    ]}
+                    onPress={() => musicController.toggleAutoRadio()}
+                  >
+                    <Ionicons
+                      name="radio-outline"
+                      size={14}
+                      color={
+                        playerSnap.autoRadio ? theme.accent : theme.textMuted
+                      }
+                    />
+                    <Text
+                      style={[
+                        styles.radioPillTxt,
+                        playerSnap.autoRadio && { color: theme.accent },
+                      ]}
+                    >
+                      Auto-Radio {playerSnap.autoRadio ? 'ON' : 'OFF'}
+                    </Text>
+                  </TouchableOpacity>
+                </View>
+
+                <ScrollView contentContainerStyle={{ paddingBottom: 16 }}>
+                  {playerSnap.queue.map((tr, idx) => {
+                    const isCurrent = idx === playerSnap.currentIndex;
+                    const isSmartPick = playerSnap.smartInjectedIds.includes(
+                      tr.videoId,
+                    );
+                    return (
+                      <TouchableOpacity
+                        key={`q-${tr.videoId}-${idx}`}
+                        style={[
+                          styles.queueRow,
+                          isCurrent && styles.trackRowActive,
+                        ]}
+                        onPress={() => musicController.jumpToQueueIndex(idx)}
+                      >
+                        <Image
+                          source={{ uri: tr.thumbnail }}
+                          style={styles.queueThumb}
+                        />
+                        <View style={styles.meta}>
+                          <Text
+                            style={[
+                              styles.title,
+                              isCurrent && styles.titleActive,
+                            ]}
+                            numberOfLines={1}
+                          >
+                            {dTitle(tr.title)}
+                          </Text>
+                          <View style={styles.queueSubRow}>
+                            <Text style={styles.artist} numberOfLines={1}>
+                              {dArtists(tr.artists)}
+                            </Text>
+                            {isSmartPick && (
+                              <View style={styles.smartPill}>
+                                <Ionicons
+                                  name="sparkles"
+                                  size={10}
+                                  color={theme.accent}
+                                />
+                                <Text style={styles.smartPillTxt}>Smart</Text>
+                              </View>
+                            )}
+                          </View>
+                        </View>
+                        {isCurrent ? (
+                          <Ionicons
+                            name="volume-high"
+                            size={18}
+                            color={theme.accent}
+                          />
+                        ) : (
+                          <TouchableOpacity
+                            style={styles.moreBtn}
+                            onPress={() => musicController.removeFromQueue(idx)}
+                          >
+                            <Ionicons
+                              name="close"
+                              size={18}
+                              color={theme.textMuted}
+                            />
+                          </TouchableOpacity>
+                        )}
+                      </TouchableOpacity>
+                    );
+                  })}
+                  {playerSnap.radioLoading && (
+                    <ActivityIndicator
+                      color={theme.accent}
+                      style={{ marginTop: 12 }}
+                    />
+                  )}
+                </ScrollView>
+              </View>
+            ) : (
+              <View style={styles.nowBody}>
+                <Image
+                  source={{ uri: currentTrack.thumbnail }}
+                  style={styles.nowCover}
+                />
+                <View style={styles.nowMetaRow}>
+                  <View style={{ flex: 1 }}>
+                    <Text style={styles.nowTitle} numberOfLines={2}>
+                      {dTitle(currentTrack.title)}
+                    </Text>
+                    <TouchableOpacity
+                      activeOpacity={0.7}
+                      onPress={() => openArtistByName(currentTrack.artists[0])}
+                    >
+                      <Text
+                        style={[styles.nowArtist, styles.clickableArtist]}
+                        numberOfLines={1}
+                      >
+                        {dArtists(currentTrack.artists)}
+                      </Text>
+                    </TouchableOpacity>
+                  </View>
+                  <TouchableOpacity
+                    style={styles.ctrlBtn}
+                    onPress={() => toggleLike(currentTrack)}
+                  >
+                    <Ionicons
+                      name={
+                        likedIds.has(currentTrack.videoId)
+                          ? 'heart'
+                          : 'heart-outline'
+                      }
+                      size={25}
+                      color={
+                        likedIds.has(currentTrack.videoId)
+                          ? theme.accent
+                          : theme.textSecondary
+                      }
+                    />
+                  </TouchableOpacity>
+                </View>
+              </View>
+            )}
+
+            <View style={styles.nowFooter}>
+              <SeekBar
+                positionSec={positionSec}
+                durationSec={durationSec}
+                onSeek={(sec) => musicController.seekTo(sec)}
+                theme={theme}
+              />
+
+              {/* Primary Playback Controls: Shuffle/Smart Shuffle, Prev, Play/Pause, Next, Repeat */}
+              <View style={styles.nowControls}>
+                <TouchableOpacity
+                  style={styles.ctrlBtn}
+                  onPress={async () => {
+                    const mode = await musicController.toggleShuffle();
+                    if (mode === 'shuffle') showToast('Shuffle aktif');
+                    else if (mode === 'smart')
+                      showToast('Smart Shuffle aktif ✨');
+                    else showToast('Shuffle dimatikan');
+                  }}
+                >
+                  {playerSnap.smartLoading ? (
+                    <ActivityIndicator size="small" color={theme.accent} />
+                  ) : (
+                    <View style={styles.repeatWrap}>
+                      <Ionicons
+                        name="shuffle"
+                        size={22}
+                        color={
+                          playerSnap.shuffleMode !== 'off'
+                            ? theme.accent
+                            : theme.textMuted
+                        }
+                      />
+                      {playerSnap.shuffleMode === 'smart' && (
+                        <View
+                          style={[
+                            styles.repeatOneBadge,
+                            { backgroundColor: theme.accent },
+                          ]}
+                        >
+                          <Ionicons
+                            name="sparkles"
+                            size={8}
+                            color={theme.onAccent}
+                          />
+                        </View>
+                      )}
+                    </View>
+                  )}
+                </TouchableOpacity>
+
+                <TouchableOpacity style={styles.ctrlBtn} onPress={playPrev}>
+                  <Ionicons
+                    name="play-skip-back"
+                    size={28}
+                    color={theme.text}
+                  />
+                </TouchableOpacity>
+
+                <TouchableOpacity
+                  style={styles.bigPlayBtn}
+                  onPress={togglePlay}
+                >
+                  {buffering ? (
+                    <ActivityIndicator color={theme.onAccent} />
+                  ) : (
+                    <Ionicons
+                      name={isPlaying ? 'pause' : 'play'}
+                      size={28}
+                      color={theme.onAccent}
+                      style={!isPlaying ? { marginLeft: 3 } : undefined}
+                    />
+                  )}
+                </TouchableOpacity>
+
+                <TouchableOpacity style={styles.ctrlBtn} onPress={playNext}>
+                  <Ionicons
+                    name="play-skip-forward"
+                    size={28}
+                    color={theme.text}
+                  />
+                </TouchableOpacity>
+
+                <TouchableOpacity
+                  style={styles.ctrlBtn}
+                  onPress={() => musicController.cycleRepeatMode()}
+                >
+                  <View style={styles.repeatWrap}>
+                    <Ionicons
+                      name="repeat"
+                      size={22}
+                      color={
+                        playerSnap.repeatMode !== 'off'
+                          ? theme.accent
+                          : theme.textMuted
+                      }
+                    />
+                    {playerSnap.repeatMode === 'one' && (
+                      <View
+                        style={[
+                          styles.repeatOneBadge,
+                          { backgroundColor: theme.accent },
+                        ]}
+                      >
+                        <Text
+                          style={[
+                            styles.repeatOneTxt,
+                            { color: theme.onAccent },
+                          ]}
+                        >
+                          1
+                        </Text>
+                      </View>
+                    )}
+                  </View>
+                </TouchableOpacity>
+              </View>
+
+              {/* Secondary Now Playing Bar: Lyrics, Queue, Sleep Timer, Download */}
+              <View style={styles.nowBottomActions}>
+                <TouchableOpacity
+                  style={styles.bottomActionPill}
+                  onPress={() =>
+                    setNowView((v) => (v === 'lyrics' ? 'cover' : 'lyrics'))
+                  }
+                >
+                  <Ionicons
+                    name="document-text-outline"
+                    size={18}
+                    color={
+                      nowView === 'lyrics' ? theme.accent : theme.textSecondary
+                    }
+                  />
+                  <Text
+                    style={[
+                      styles.bottomActionTxt,
+                      nowView === 'lyrics' && { color: theme.accent },
+                    ]}
+                  >
+                    Lirik
+                  </Text>
+                </TouchableOpacity>
+
+                <TouchableOpacity
+                  style={styles.bottomActionPill}
+                  onPress={() =>
+                    setNowView((v) => (v === 'queue' ? 'cover' : 'queue'))
+                  }
+                >
+                  <Ionicons
+                    name="list-outline"
+                    size={19}
+                    color={
+                      nowView === 'queue' ? theme.accent : theme.textSecondary
+                    }
+                  />
+                  <Text
+                    style={[
+                      styles.bottomActionTxt,
+                      nowView === 'queue' && { color: theme.accent },
+                    ]}
+                  >
+                    Antrean
+                  </Text>
+                </TouchableOpacity>
+
+                <TouchableOpacity
+                  style={styles.bottomActionPill}
+                  onPress={() => setSleepModalOpen(true)}
+                >
+                  <Ionicons
+                    name="moon-outline"
+                    size={17}
+                    color={
+                      playerSnap.sleepTimerMode !== 'off'
+                        ? theme.accent
+                        : theme.textSecondary
+                    }
+                  />
+                  <Text
+                    style={[
+                      styles.bottomActionTxt,
+                      playerSnap.sleepTimerMode !== 'off' && {
+                        color: theme.accent,
+                      },
+                    ]}
+                  >
+                    {sleepBadge || 'Timer'}
+                  </Text>
+                </TouchableOpacity>
+
+                <TouchableOpacity
+                  style={styles.bottomActionPill}
+                  onPress={() => downloadTrack(currentTrack)}
+                >
+                  {downloadProgress[currentTrack.videoId] !== undefined ? (
+                    <Text style={styles.dlProgressTxt}>
+                      {Math.round(downloadProgress[currentTrack.videoId] * 100)}%
+                    </Text>
+                  ) : (
+                    <>
+                      <Ionicons
+                        name={
+                          downloads[currentTrack.videoId]
+                            ? 'checkmark-circle'
+                            : 'download-outline'
+                        }
+                        size={18}
+                        color={
+                          downloads[currentTrack.videoId]
+                            ? theme.accent
+                            : theme.textSecondary
+                        }
+                      />
+                      <Text
+                        style={[
+                          styles.bottomActionTxt,
+                          downloads[currentTrack.videoId] && {
+                            color: theme.accent,
+                          },
+                        ]}
+                      >
+                        {downloads[currentTrack.videoId] ? 'Offline' : 'Unduh'}
+                      </Text>
+                    </>
+                  )}
+                </TouchableOpacity>
+              </View>
+            </View>
+          </SafeAreaView>
+        )}
+      </Modal>
+
+      {/* Modals & Action Sheets */}
+      <TrackActionSheet
+        track={actionTrack?.track ?? null}
+        theme={theme}
+        isLiked={
+          actionTrack ? likedIds.has(actionTrack.track.videoId) : false
+        }
+        isDownloaded={
+          actionTrack ? Boolean(downloads[actionTrack.track.videoId]) : false
+        }
+        canRemoveFromPlaylist={Boolean(actionTrack?.playlistId)}
+        onClose={() => setActionTrack(null)}
+        onPlayNext={(tr) => {
+          musicController.playNextInQueue(tr);
+          showToast('Akan diputar berikutnya');
+        }}
+        onAddToQueue={(tr) => {
+          musicController.addToQueue(tr);
+          showToast('Ditambahkan ke antrean');
+        }}
+        onAddToPlaylist={(tr) =>
+          setPlaylistModalState({ visible: true, track: tr })
+        }
+        onToggleLike={toggleLike}
+        onDownload={(tr) => downloadTrack(tr)}
+        onViewArtist={(artistName) => openArtistByName(artistName)}
+        onRemoveFromPlaylist={(tr) => {
+          if (actionTrack?.playlistId) {
+            removeTrackFromPlaylist(actionTrack.playlistId, tr.videoId);
+          }
+        }}
+      />
+
+      <PlaylistModal
+        visible={playlistModalState.visible}
+        theme={theme}
+        playlists={playlists}
+        trackToAdd={playlistModalState.track}
+        onClose={() => setPlaylistModalState({ visible: false, track: null })}
+        onCreatePlaylist={createPlaylist}
+        onSelectPlaylist={addTrackToPlaylist}
+      />
+
+      <SleepTimerModal
+        visible={sleepModalOpen}
+        theme={theme}
+        mode={playerSnap.sleepTimerMode}
+        endsAt={playerSnap.sleepTimerEndsAt}
+        onClose={() => setSleepModalOpen(false)}
+        onSelectMinutes={(mins) => {
+          musicController.setSleepTimerMinutes(mins);
+          showToast(`Sleep timer aktif: ${mins} menit`);
+        }}
+        onSelectEndOfTrack={() => {
+          musicController.setSleepTimerEndOfTrack();
+          showToast('Musik berhenti setelah lagu ini');
+        }}
+        onCancel={() => {
+          musicController.cancelSleepTimer();
+          showToast('Sleep timer dimatikan');
+        }}
+      />
+
+      <SettingsModal
+        visible={settingsOpen}
+        currentTheme={theme}
+        textMode={textMode}
+        geminiApiKey={geminiApiKey}
+        geminiModel={geminiModel}
+        autoRadio={playerSnap.autoRadio}
+        offlineCount={downloadedList.length}
+        offlineSizeText={
+          formatBytes(
+            downloadedList.reduce((acc, d) => acc + (d.sizeBytes || 0), 0),
+          ) || '0 MB'
+        }
+        onClose={() => setSettingsOpen(false)}
+        onSelectTheme={selectTheme}
+        onSelectTextMode={selectTextMode}
+        onClearTranslationCache={() => {
+          textLocalizer.clearCache().catch(() => {});
+          showToast('Cache terjemahan dibersihkan');
+        }}
+        onSaveGeminiKey={saveGeminiKey}
+        onSelectGeminiModel={selectGeminiModel}
+        onToggleAutoRadio={() => musicController.toggleAutoRadio()}
+        onClearSearchHistory={() => {
+          clearSearchHistory();
+          showToast('Riwayat pencarian dihapus');
+        }}
+      />
+
+      <AiAssistantModal
+        visible={aiModalOpen}
+        theme={theme}
+        api={api}
+        geminiApiKey={geminiApiKey}
+        geminiModel={geminiModel}
+        playlists={playlists}
+        onClose={() => setAiModalOpen(false)}
+        onSaveGeminiKey={saveGeminiKey}
+        onSelectGeminiModel={selectGeminiModel}
+        onCreatePlaylistWithTracks={createPlaylistWithTracks}
+        onAddTracksToPlaylist={addTracksToPlaylist}
+        onPlayTracksNow={(tracks) => {
+          if (tracks.length > 0) {
+            playFromList(tracks, 0);
+            showToast(`Memutar ${tracks.length} lagu dari Sonata AI`);
+          }
+        }}
+        onAddTracksToQueue={addTracksToQueue}
+      />
+    </SafeAreaView>
+  );
+}
+
+function createStyles(t: SonataTheme) {
+  return StyleSheet.create({
+    container: { flex: 1, backgroundColor: t.bg },
+    header: {
+      flexDirection: 'row',
+      alignItems: 'center',
+      justifyContent: 'space-between',
+      paddingHorizontal: 16,
+      paddingTop: ANDROID_TOP_INSET + 12,
+      paddingBottom: 12,
+      backgroundColor: t.headerBg,
+      borderBottomWidth: 1,
+      borderBottomColor: t.border,
+    },
+    brandRow: { flexDirection: 'row', alignItems: 'center', gap: 10 },
+    brandBadge: {
+      width: 32,
+      height: 32,
+      borderRadius: 10,
+      backgroundColor: t.accentSoft,
+      alignItems: 'center',
+      justifyContent: 'center',
+    },
+    brand: {
+      color: t.text,
+      fontSize: 21,
+      fontWeight: '800',
+      letterSpacing: -0.4,
+    },
+    headerActions: {
+      flexDirection: 'row',
+      alignItems: 'center',
+      gap: 8,
+    },
+    headerIconBtn: {
+      width: 36,
+      height: 36,
+      borderRadius: 18,
+      backgroundColor: t.surface,
+      alignItems: 'center',
+      justifyContent: 'center',
+    },
+    errorBanner: {
+      flexDirection: 'row',
+      alignItems: 'center',
+      justifyContent: 'space-between',
+      backgroundColor: t.dangerBg,
+      paddingHorizontal: 14,
+      paddingVertical: 9,
+    },
+    errorTxt: { color: t.dangerText, fontSize: 12, flex: 1, marginRight: 8 },
+    body: { flex: 1 },
+    scrollContent: { padding: 14, paddingBottom: 32 },
+    section: { marginBottom: 22 },
+    sectionHeaderRow: {
+      flexDirection: 'row',
+      alignItems: 'center',
+      justifyContent: 'space-between',
+      marginBottom: 10,
+    },
+    sectionTitle: {
+      color: t.text,
+      fontSize: 17,
+      fontWeight: '800',
+      marginBottom: 10,
+    },
+    subSectionTitle: {
+      color: t.textSecondary,
+      fontSize: 14,
+      fontWeight: '700',
+      marginBottom: 10,
+    },
+    linkTxt: {
+      color: t.accent,
+      fontSize: 12,
+      fontWeight: '600',
+    },
+    helperTxt: { color: t.textMuted, fontSize: 12, marginTop: -6 },
+    emptyTxt: {
+      color: t.textMuted,
+      textAlign: 'center',
+      marginTop: 28,
+      lineHeight: 20,
+      paddingHorizontal: 16,
+    },
+    albumScroll: { gap: 12, paddingRight: 10 },
+    recentCard: { width: 122 },
+    recentThumb: {
+      width: 122,
+      height: 122,
+      borderRadius: 12,
+      backgroundColor: t.surfaceAlt,
+      marginBottom: 6,
+    },
+    albumCard: { width: 136 },
+    albumThumb: {
+      width: 136,
+      height: 136,
+      borderRadius: 12,
+      backgroundColor: t.surfaceAlt,
+      marginBottom: 6,
+    },
+    artistCard: {
+      width: 108,
+      alignItems: 'center',
+    },
+    artistAvatar: {
+      width: 96,
+      height: 96,
+      borderRadius: 48,
+      backgroundColor: t.surfaceAlt,
+      marginBottom: 6,
+    },
+    artistHeroAvatar: {
+      width: 156,
+      height: 156,
+      borderRadius: 78,
+      backgroundColor: t.surfaceAlt,
+      marginBottom: 12,
+    },
+    clickableArtist: {
+      textDecorationLine: 'underline',
+    },
+    albumTitle: { color: t.text, fontSize: 13, fontWeight: '700' },
+    albumArtist: { color: t.textMuted, fontSize: 11, marginTop: 2 },
+    trackRow: {
+      flexDirection: 'row',
+      alignItems: 'center',
+      paddingVertical: 8,
+      paddingHorizontal: 8,
+      borderRadius: 10,
+      gap: 10,
+    },
+    trackRowActive: { backgroundColor: t.surfaceHighlight },
+    thumb: {
+      width: 48,
+      height: 48,
+      borderRadius: 8,
+      backgroundColor: t.surfaceAlt,
+    },
+    meta: { flex: 1 },
+    title: { color: t.text, fontSize: 14, fontWeight: '600' },
+    titleActive: { color: t.accent },
+    artist: { color: t.textMuted, fontSize: 12, marginTop: 2 },
+    iconActionBtn: {
+      width: 34,
+      height: 34,
+      borderRadius: 17,
+      backgroundColor: t.surface,
+      alignItems: 'center',
+      justifyContent: 'center',
+    },
+    moreBtn: {
+      width: 28,
+      height: 34,
+      alignItems: 'center',
+      justifyContent: 'center',
+    },
+    dlProgressTxt: { color: t.accent, fontSize: 11, fontWeight: '700' },
+    sizeHint: {
+      color: t.textMuted,
+      fontSize: 11,
+      marginLeft: 66,
+      marginTop: -4,
+      marginBottom: 6,
+    },
+    searchRow: { flexDirection: 'row', gap: 8, marginBottom: 14 },
+    searchBox: {
+      flex: 1,
+      flexDirection: 'row',
+      alignItems: 'center',
+      gap: 8,
+      backgroundColor: t.surface,
+      borderRadius: 12,
+      paddingHorizontal: 12,
+      borderWidth: 1,
+      borderColor: t.border,
+    },
+    searchInput: {
+      flex: 1,
+      color: t.text,
+      paddingVertical: 11,
+      fontSize: 14,
+    },
+    searchBtn: {
+      backgroundColor: t.accent,
+      paddingHorizontal: 18,
+      borderRadius: 12,
+      justifyContent: 'center',
+    },
+    searchBtnTxt: { color: t.onAccent, fontWeight: '700' },
+    chipWrap: {
+      flexDirection: 'row',
+      flexWrap: 'wrap',
+      gap: 8,
+    },
+    historyChip: {
+      flexDirection: 'row',
+      alignItems: 'center',
+      gap: 6,
+      backgroundColor: t.surface,
+      borderColor: t.border,
+      borderWidth: 1,
+      borderRadius: 99,
+      paddingLeft: 12,
+      paddingRight: 9,
+      paddingVertical: 7,
+    },
+    historyChipMain: {
+      flexDirection: 'row',
+      alignItems: 'center',
+      gap: 6,
+    },
+    historyChipTxt: {
+      color: t.textSecondary,
+      fontSize: 13,
+    },
+    backBtn: {
+      flexDirection: 'row',
+      alignItems: 'center',
+      gap: 6,
+      marginBottom: 12,
+    },
+    backBtnTxt: { color: t.accent, fontSize: 14, fontWeight: '700' },
+    albumHero: { alignItems: 'center', marginBottom: 18 },
+    albumHeroCover: {
+      width: 184,
+      height: 184,
+      borderRadius: 16,
+      backgroundColor: t.surfaceAlt,
+      marginBottom: 12,
+    },
+    plCoverFallback: {
+      alignItems: 'center',
+      justifyContent: 'center',
+    },
+    albumHeroTitle: {
+      color: t.text,
+      fontSize: 20,
+      fontWeight: '800',
+      textAlign: 'center',
+    },
+    albumHeroSub: {
+      color: t.textMuted,
+      fontSize: 13,
+      marginTop: 4,
+      textAlign: 'center',
+    },
+    heroBtnRow: {
+      flexDirection: 'row',
+      alignItems: 'center',
+      gap: 10,
+      marginTop: 14,
+    },
+    primaryBtn: {
+      flexDirection: 'row',
+      alignItems: 'center',
+      gap: 6,
+      backgroundColor: t.accent,
+      paddingHorizontal: 20,
+      paddingVertical: 10,
+      borderRadius: 99,
+    },
+    primaryBtnTxt: { color: t.onAccent, fontWeight: '700', fontSize: 13 },
+    secondaryBtn: {
+      flexDirection: 'row',
+      alignItems: 'center',
+      gap: 6,
+      backgroundColor: t.surface,
+      borderWidth: 1,
+      borderColor: t.border,
+      paddingHorizontal: 16,
+      paddingVertical: 10,
+      borderRadius: 99,
+    },
+    secondaryBtnTxt: { color: t.text, fontWeight: '700', fontSize: 13 },
+    smallAccentBtn: {
+      flexDirection: 'row',
+      alignItems: 'center',
+      gap: 4,
+      backgroundColor: t.accent,
+      paddingHorizontal: 12,
+      paddingVertical: 7,
+      borderRadius: 99,
+    },
+    smallAccentBtnTxt: { color: t.onAccent, fontSize: 12, fontWeight: '700' },
+    libraryCard: {
+      flexDirection: 'row',
+      alignItems: 'center',
+      gap: 12,
+      backgroundColor: t.surface,
+      borderWidth: 1,
+      borderColor: t.border,
+      borderRadius: 14,
+      padding: 12,
+      marginBottom: 10,
+    },
+    libraryIconBox: {
+      width: 50,
+      height: 50,
+      borderRadius: 12,
+      alignItems: 'center',
+      justifyContent: 'center',
+    },
+    libraryThumb: {
+      width: 50,
+      height: 50,
+      borderRadius: 12,
+      backgroundColor: t.surfaceAlt,
+    },
+    toastBox: {
+      position: 'absolute',
+      bottom: 130,
+      alignSelf: 'center',
+      backgroundColor: t.surfaceAlt,
+      borderWidth: 1,
+      borderColor: t.accentBorder,
+      paddingHorizontal: 16,
+      paddingVertical: 9,
+      borderRadius: 99,
+    },
+    toastTxt: {
+      color: t.text,
+      fontSize: 13,
+      fontWeight: '600',
+    },
+    miniPlayer: {
+      backgroundColor: t.surface,
+      borderTopWidth: 1,
+      borderTopColor: t.border,
+    },
+    miniProgressTrack: { height: 2.5, backgroundColor: t.surfaceAlt },
+    miniProgressFill: { height: '100%', backgroundColor: t.accent },
+    miniRow: {
+      flexDirection: 'row',
+      alignItems: 'center',
+      paddingHorizontal: 12,
+      paddingVertical: 9,
+      gap: 10,
+    },
+    miniThumb: { width: 42, height: 42, borderRadius: 8 },
+    miniPlayBtn: {
+      width: 38,
+      height: 38,
+      borderRadius: 19,
+      backgroundColor: t.accent,
+      alignItems: 'center',
+      justifyContent: 'center',
+    },
+    tabBar: {
+      flexDirection: 'row',
+      backgroundColor: t.headerBg,
+      borderTopWidth: 1,
+      borderTopColor: t.border,
+      paddingTop: 8,
+      paddingBottom: Platform.OS === 'android' ? 16 : 20,
+    },
+    tabItem: { flex: 1, alignItems: 'center', gap: 4 },
+    tabLabel: { color: t.textMuted, fontSize: 11, fontWeight: '600' },
+    tabLabelActive: { color: t.accent },
+    modalContainer: { flex: 1, backgroundColor: t.bg },
+    modalHeader: {
+      flexDirection: 'row',
+      alignItems: 'center',
+      justifyContent: 'space-between',
+      paddingHorizontal: 16,
+      paddingTop: ANDROID_TOP_INSET + 12,
+      paddingBottom: 10,
+    },
+    modalIconBtn: {
+      width: 38,
+      height: 38,
+      borderRadius: 19,
+      backgroundColor: t.surface,
+      alignItems: 'center',
+      justifyContent: 'center',
+    },
+    modalHeaderTitle: {
+      color: t.textSecondary,
+      fontSize: 13,
+      fontWeight: '700',
+    },
+    nowBody: {
+      flex: 1,
+      alignItems: 'center',
+      justifyContent: 'center',
+      paddingHorizontal: 26,
+    },
+    nowCover: {
+      width: 280,
+      height: 280,
+      borderRadius: 20,
+      backgroundColor: t.surfaceAlt,
+      marginBottom: 24,
+    },
+    nowMetaRow: {
+      width: '100%',
+      flexDirection: 'row',
+      alignItems: 'center',
+      gap: 12,
+    },
+    nowTitle: {
+      color: t.text,
+      fontSize: 21,
+      fontWeight: '800',
+    },
+    nowArtist: { color: t.textMuted, fontSize: 14, marginTop: 4 },
+    lyricsBox: { padding: 24, paddingBottom: 40 },
+    lyricsTxt: { color: t.text, fontSize: 16, lineHeight: 28 },
+    queueWrap: {
+      flex: 1,
+      paddingHorizontal: 16,
+      paddingTop: 6,
+    },
+    queueHeader: {
+      flexDirection: 'row',
+      alignItems: 'center',
+      justifyContent: 'space-between',
+      marginBottom: 8,
+    },
+    radioPill: {
+      flexDirection: 'row',
+      alignItems: 'center',
+      gap: 5,
+      paddingHorizontal: 10,
+      paddingVertical: 6,
+      borderRadius: 99,
+      backgroundColor: t.surface,
+      borderWidth: 1,
+      borderColor: t.border,
+    },
+    radioPillActive: {
+      backgroundColor: t.accentSoft,
+      borderColor: t.accentBorder,
+    },
+    radioPillTxt: {
+      color: t.textMuted,
+      fontSize: 11,
+      fontWeight: '700',
+    },
+    queueRow: {
+      flexDirection: 'row',
+      alignItems: 'center',
+      paddingVertical: 8,
+      paddingHorizontal: 8,
+      borderRadius: 10,
+      gap: 10,
+    },
+    queueThumb: {
+      width: 42,
+      height: 42,
+      borderRadius: 7,
+      backgroundColor: t.surfaceAlt,
+    },
+    queueSubRow: {
+      flexDirection: 'row',
+      alignItems: 'center',
+      gap: 6,
+      marginTop: 2,
+    },
+    smartPill: {
+      flexDirection: 'row',
+      alignItems: 'center',
+      gap: 3,
+      backgroundColor: t.accentSoft,
+      paddingHorizontal: 6,
+      paddingVertical: 1.5,
+      borderRadius: 99,
+    },
+    smartPillTxt: {
+      color: t.accent,
+      fontSize: 10,
+      fontWeight: '700',
+    },
+    nowFooter: {
+      paddingHorizontal: 24,
+      paddingBottom: Platform.OS === 'android' ? 24 : 30,
+    },
+    nowControls: {
+      flexDirection: 'row',
+      alignItems: 'center',
+      justifyContent: 'space-between',
+      marginTop: 12,
+    },
+    ctrlBtn: {
+      width: 44,
+      height: 44,
+      alignItems: 'center',
+      justifyContent: 'center',
+    },
+    bigPlayBtn: {
+      width: 66,
+      height: 66,
+      borderRadius: 33,
+      backgroundColor: t.accent,
+      alignItems: 'center',
+      justifyContent: 'center',
+    },
+    repeatWrap: {
+      alignItems: 'center',
+      justifyContent: 'center',
+    },
+    repeatOneBadge: {
+      position: 'absolute',
+      top: -4,
+      right: -6,
+      width: 14,
+      height: 14,
+      borderRadius: 7,
+      alignItems: 'center',
+      justifyContent: 'center',
+    },
+    repeatOneTxt: {
+      fontSize: 9,
+      fontWeight: '900',
+    },
+    nowBottomActions: {
+      flexDirection: 'row',
+      alignItems: 'center',
+      justifyContent: 'space-between',
+      marginTop: 18,
+      paddingTop: 12,
+      borderTopWidth: 1,
+      borderTopColor: t.border,
+    },
+    bottomActionPill: {
+      flexDirection: 'row',
+      alignItems: 'center',
+      gap: 5,
+      paddingHorizontal: 10,
+      paddingVertical: 7,
+      borderRadius: 10,
+    },
+    bottomActionTxt: {
+      color: t.textSecondary,
+      fontSize: 12,
+      fontWeight: '600',
+    },
+  });
+}
