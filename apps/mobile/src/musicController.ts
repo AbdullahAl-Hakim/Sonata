@@ -455,11 +455,12 @@ class MusicController {
     }
   }
 
-  cycleRepeatMode(): void {
+  cycleRepeatMode(): RepeatMode {
     const order: RepeatMode[] = ['off', 'all', 'one'];
     const nextIdx = (order.indexOf(this.repeatMode) + 1) % order.length;
     this.repeatMode = order[nextIdx];
     this.emit();
+    return this.repeatMode;
   }
 
   toggleAutoRadio(): void {

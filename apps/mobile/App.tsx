@@ -8,6 +8,7 @@ import {
   Modal,
   PermissionsAndroid,
   Platform,
+  RefreshControl,
   SafeAreaView,
   ScrollView,
   StatusBar as RNStatusBar,
@@ -129,6 +130,14 @@ export default function App() {
   // Library sub-views
   const [activePlaylistId, setActivePlaylistId] = useState<string | null>(null);
   const [viewingFavorites, setViewingFavorites] = useState(false);
+  const [offlineFilter, setOfflineFilter] = useState('');
+  const [playlistFilter, setPlaylistFilter] = useState('');
+  const [homeRefreshTick, setHomeRefreshTick] = useState(0);
+  const [refreshingHome, setRefreshingHome] = useState(false);
+  const [renameTarget, setRenameTarget] = useState<{
+    id: string;
+    name: string;
+  } | null>(null);
 
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -192,6 +201,30 @@ export default function App() {
       Object.values(downloads).sort((a, b) => b.downloadedAt - a.downloadedAt),
     [downloads],
   );
+
+  const filteredDownloadedList = useMemo(() => {
+    const q = offlineFilter.trim().toLowerCase();
+    if (!q) return downloadedList;
+    return downloadedList.filter((item) => {
+      const t = item.track;
+      const hay = `${t.title} ${dTitle(t.title)} ${t.artists.join(' ')} ${dArtists(t.artists)}`.toLowerCase();
+      return hay.includes(q);
+    });
+  }, [downloadedList, offlineFilter, textMode]);
+
+  const filteredPlaylistTracks = useMemo(() => {
+    if (!activePlaylist) return [];
+    const q = playlistFilter.trim().toLowerCase();
+    if (!q) return activePlaylist.tracks;
+    return activePlaylist.tracks.filter((t) => {
+      const hay = `${t.title} ${dTitle(t.title)} ${t.artists.join(' ')} ${dArtists(t.artists)}`.toLowerCase();
+      return hay.includes(q);
+    });
+  }, [activePlaylist, playlistFilter, textMode]);
+
+  useEffect(() => {
+    setPlaylistFilter('');
+  }, [activePlaylistId]);
 
   function showToast(msg: string) {
     setToast(msg);
@@ -338,6 +371,10 @@ export default function App() {
 
   function goBack(fromHardwareBack = false): boolean {
     if (fromHardwareBack) {
+      if (renameTarget) {
+        setRenameTarget(null);
+        return true;
+      }
       if (actionTrack) {
         setActionTrack(null);
         return true;
@@ -359,7 +396,11 @@ export default function App() {
         return true;
       }
       if (nowPlayingOpen) {
-        setNowPlayingOpen(false);
+        if (nowView !== 'cover') {
+          setNowView('cover');
+        } else {
+          setNowPlayingOpen(false);
+        }
         return true;
       }
     }
@@ -567,13 +608,16 @@ export default function App() {
         }
       })
       .finally(() => {
-        if (!cancelled) setLoading(false);
+        if (!cancelled) {
+          setLoading(false);
+          setRefreshingHome(false);
+        }
       });
 
     return () => {
       cancelled = true;
     };
-  }, [api, seedKey]);
+  }, [api, seedKey, homeRefreshTick]);
 
   // Fetch lyrics when lyrics view is toggled on
   useEffect(() => {
@@ -729,6 +773,18 @@ export default function App() {
     setPlaylists(next);
     persistPlaylists(next).catch(() => {});
     showToast('Lagu dihapus dari playlist');
+  }
+
+  function renamePlaylist(playlistId: string, newName: string) {
+    const clean = newName.trim();
+    if (!clean) return;
+    const next = playlists.map((pl) =>
+      pl.id === playlistId ? { ...pl, name: clean, updatedAt: Date.now() } : pl,
+    );
+    setPlaylists(next);
+    persistPlaylists(next).catch(() => {});
+    setRenameTarget(null);
+    showToast('Nama playlist diperbarui');
   }
 
   function deletePlaylist(playlistId: string) {
@@ -1365,7 +1421,21 @@ export default function App() {
             )}
           </ScrollView>
         ) : tab === 'home' ? (
-          <ScrollView contentContainerStyle={styles.scrollContent}>
+          <ScrollView
+            contentContainerStyle={styles.scrollContent}
+            refreshControl={
+              <RefreshControl
+                refreshing={refreshingHome}
+                onRefresh={() => {
+                  setRefreshingHome(true);
+                  setHomeRefreshTick((n) => n + 1);
+                }}
+                tintColor={theme.accent}
+                colors={[theme.accent]}
+                progressBackgroundColor={theme.surface}
+              />
+            }
+          >
             {recentlyPlayed.length > 0 && (
               <View style={styles.section}>
                 <Text style={styles.sectionTitle}>Baru Diputar</Text>
@@ -1444,7 +1514,10 @@ export default function App() {
             </View>
           </ScrollView>
         ) : tab === 'search' ? (
-          <ScrollView contentContainerStyle={styles.scrollContent}>
+          <ScrollView
+            contentContainerStyle={styles.scrollContent}
+            keyboardShouldPersistTaps="handled"
+          >
             <View style={styles.searchRow}>
               <View style={styles.searchBox}>
                 <Ionicons name="search" size={17} color={theme.textMuted} />
@@ -1458,7 +1531,14 @@ export default function App() {
                   onSubmitEditing={() => handleSearch()}
                 />
                 {query.length > 0 && (
-                  <TouchableOpacity onPress={() => setQuery('')}>
+                  <TouchableOpacity
+                    onPress={() => {
+                      setQuery('');
+                      setSearchTracks([]);
+                      setSearchAlbums([]);
+                      setSearchArtists([]);
+                    }}
+                  >
                     <Ionicons
                       name="close-circle"
                       size={17}
@@ -1622,73 +1702,99 @@ export default function App() {
             )}
           </ScrollView>
         ) : tab === 'offline' ? (
-          <FlatList
-            data={downloadedList}
-            keyExtractor={(item) => item.track.videoId}
-            contentContainerStyle={styles.scrollContent}
-            ListHeaderComponent={
-              <View style={styles.section}>
-                <Text style={styles.sectionTitle}>
-                  Unduhan Offline ({downloadedList.length})
-                </Text>
-                <Text style={styles.helperTxt}>
-                  Tersimpan di penyimpanan HP dan dapat diputar tanpa internet.
-                </Text>
-                {downloadedList.length > 0 && (
-                  <View style={[styles.heroBtnRow, { marginTop: 12 }]}>
-                    <TouchableOpacity
-                      style={styles.primaryBtn}
-                      onPress={() =>
-                        playFromList(
-                          downloadedList.map((d) => d.track),
-                          0,
-                        )
-                      }
-                    >
-                      <Ionicons name="play" size={16} color={theme.onAccent} />
-                      <Text style={styles.primaryBtnTxt}>Putar</Text>
-                    </TouchableOpacity>
-                    <TouchableOpacity
-                      style={styles.secondaryBtn}
-                      onPress={() =>
-                        playFromList(
-                          downloadedList.map((d) => d.track),
-                          0,
-                          { shuffleNow: true },
-                        )
-                      }
-                    >
-                      <Ionicons name="shuffle" size={16} color={theme.accent} />
-                      <Text style={styles.secondaryBtnTxt}>Acak</Text>
-                    </TouchableOpacity>
-                  </View>
-                )}
-              </View>
-            }
-            ListEmptyComponent={
-              <Text style={styles.emptyTxt}>
-                Belum ada lagu diunduh. Tekan ikon unduh pada lagu mana pun
-                untuk menyimpannya secara offline.
+          <View style={{ flex: 1 }}>
+            <View style={{ paddingHorizontal: 14, paddingTop: 14, paddingBottom: 4 }}>
+              <Text style={styles.sectionTitle}>
+                Unduhan Offline ({downloadedList.length})
               </Text>
-            }
-            renderItem={({ item, index }) => (
-              <View>
-                {renderTrackItem(
-                  item.track,
-                  downloadedList.map((d) => d.track),
-                  index,
-                  { showDelete: true },
-                )}
-                {item.sizeBytes > 0 && (
-                  <Text style={styles.sizeHint}>
-                    Tersimpan lokal • {formatBytes(item.sizeBytes)}
-                  </Text>
-                )}
-              </View>
-            )}
-          />
+              <Text style={styles.helperTxt}>
+                Tersimpan di penyimpanan HP dan dapat diputar tanpa internet.
+              </Text>
+              {downloadedList.length > 0 && (
+                <View style={[styles.heroBtnRow, { marginTop: 12, marginBottom: 10 }]}>
+                  <TouchableOpacity
+                    style={styles.primaryBtn}
+                    onPress={() =>
+                      playFromList(
+                        filteredDownloadedList.map((d) => d.track),
+                        0,
+                      )
+                    }
+                  >
+                    <Ionicons name="play" size={16} color={theme.onAccent} />
+                    <Text style={styles.primaryBtnTxt}>Putar</Text>
+                  </TouchableOpacity>
+                  <TouchableOpacity
+                    style={styles.secondaryBtn}
+                    onPress={() =>
+                      playFromList(
+                        filteredDownloadedList.map((d) => d.track),
+                        0,
+                        { shuffleNow: true },
+                      )
+                    }
+                  >
+                    <Ionicons name="shuffle" size={16} color={theme.accent} />
+                    <Text style={styles.secondaryBtnTxt}>Acak</Text>
+                  </TouchableOpacity>
+                </View>
+              )}
+              {(downloadedList.length > 3 || offlineFilter.length > 0) && (
+                <View style={styles.filterBox}>
+                  <Ionicons name="search" size={15} color={theme.textMuted} />
+                  <TextInput
+                    style={styles.filterInput}
+                    value={offlineFilter}
+                    onChangeText={setOfflineFilter}
+                    placeholder="Filter lagu offline..."
+                    placeholderTextColor={theme.textMuted}
+                  />
+                  {offlineFilter.length > 0 && (
+                    <TouchableOpacity onPress={() => setOfflineFilter('')}>
+                      <Ionicons
+                        name="close-circle"
+                        size={16}
+                        color={theme.textMuted}
+                      />
+                    </TouchableOpacity>
+                  )}
+                </View>
+              )}
+            </View>
+            <FlatList
+              data={filteredDownloadedList}
+              keyExtractor={(item) => item.track.videoId}
+              keyboardShouldPersistTaps="handled"
+              contentContainerStyle={{ paddingHorizontal: 14, paddingBottom: 32 }}
+              ListEmptyComponent={
+                <Text style={styles.emptyTxt}>
+                  {offlineFilter.trim()
+                    ? 'Tidak ada lagu offline yang cocok dengan filter.'
+                    : 'Belum ada lagu diunduh. Tekan ikon unduh pada lagu mana pun untuk menyimpannya secara offline.'}
+                </Text>
+              }
+              renderItem={({ item, index }) => (
+                <View>
+                  {renderTrackItem(
+                    item.track,
+                    filteredDownloadedList.map((d) => d.track),
+                    index,
+                    { showDelete: true },
+                  )}
+                  {item.sizeBytes > 0 && (
+                    <Text style={styles.sizeHint}>
+                      Tersimpan lokal • {formatBytes(item.sizeBytes)}
+                    </Text>
+                  )}
+                </View>
+              )}
+            />
+          </View>
         ) : activePlaylist ? (
-          <ScrollView contentContainerStyle={styles.scrollContent}>
+          <ScrollView
+            contentContainerStyle={styles.scrollContent}
+            keyboardShouldPersistTaps="handled"
+          >
             <View style={styles.sectionHeaderRow}>
               <TouchableOpacity
                 style={styles.backBtn}
@@ -1697,15 +1803,31 @@ export default function App() {
                 <Ionicons name="arrow-back" size={18} color={theme.accent} />
                 <Text style={styles.backBtnTxt}>Kembali</Text>
               </TouchableOpacity>
-              <TouchableOpacity
-                onPress={() => deletePlaylist(activePlaylist.id)}
-              >
-                <Ionicons
-                  name="trash-outline"
-                  size={20}
-                  color={theme.danger}
-                />
-              </TouchableOpacity>
+              <View style={{ flexDirection: 'row', alignItems: 'center', gap: 16 }}>
+                <TouchableOpacity
+                  onPress={() =>
+                    setRenameTarget({
+                      id: activePlaylist.id,
+                      name: activePlaylist.name,
+                    })
+                  }
+                >
+                  <Ionicons
+                    name="create-outline"
+                    size={21}
+                    color={theme.textSecondary}
+                  />
+                </TouchableOpacity>
+                <TouchableOpacity
+                  onPress={() => deletePlaylist(activePlaylist.id)}
+                >
+                  <Ionicons
+                    name="trash-outline"
+                    size={20}
+                    color={theme.danger}
+                  />
+                </TouchableOpacity>
+              </View>
             </View>
 
             <View style={styles.albumHero}>
@@ -1763,14 +1885,40 @@ export default function App() {
               )}
             </View>
 
+            {(activePlaylist.tracks.length > 3 || playlistFilter.length > 0) && (
+              <View style={[styles.filterBox, { marginBottom: 12 }]}>
+                <Ionicons name="search" size={15} color={theme.textMuted} />
+                <TextInput
+                  style={styles.filterInput}
+                  value={playlistFilter}
+                  onChangeText={setPlaylistFilter}
+                  placeholder="Filter lagu di playlist..."
+                  placeholderTextColor={theme.textMuted}
+                />
+                {playlistFilter.length > 0 && (
+                  <TouchableOpacity onPress={() => setPlaylistFilter('')}>
+                    <Ionicons
+                      name="close-circle"
+                      size={16}
+                      color={theme.textMuted}
+                    />
+                  </TouchableOpacity>
+                )}
+              </View>
+            )}
+
             {activePlaylist.tracks.length === 0 ? (
               <Text style={styles.emptyTxt}>
                 Playlist masih kosong. Tekan ikon titik tiga (⋮) di lagu mana
                 pun lalu pilih "Tambah ke Playlist".
               </Text>
+            ) : filteredPlaylistTracks.length === 0 ? (
+              <Text style={styles.emptyTxt}>
+                Tidak ada lagu yang cocok dengan filter.
+              </Text>
             ) : (
-              activePlaylist.tracks.map((tr, idx) =>
-                renderTrackItem(tr, activePlaylist.tracks, idx, {
+              filteredPlaylistTracks.map((tr, idx) =>
+                renderTrackItem(tr, filteredPlaylistTracks, idx, {
                   playlistId: activePlaylist.id,
                 }),
               )
@@ -2026,7 +2174,13 @@ export default function App() {
                 {playingOffline ? ' • Offline' : ''}
               </Text>
             </View>
-            <TouchableOpacity style={styles.miniPlayBtn} onPress={togglePlay}>
+            <TouchableOpacity
+              style={styles.miniPlayBtn}
+              onPress={(e) => {
+                e.stopPropagation();
+                togglePlay();
+              }}
+            >
               {buffering ? (
                 <ActivityIndicator size="small" color={theme.onAccent} />
               ) : (
@@ -2037,6 +2191,19 @@ export default function App() {
                   style={!isPlaying ? { marginLeft: 2 } : undefined}
                 />
               )}
+            </TouchableOpacity>
+            <TouchableOpacity
+              style={styles.miniNextBtn}
+              onPress={(e) => {
+                e.stopPropagation();
+                playNext();
+              }}
+            >
+              <Ionicons
+                name="play-skip-forward"
+                size={18}
+                color={theme.text}
+              />
             </TouchableOpacity>
           </View>
         </TouchableOpacity>
@@ -2101,7 +2268,13 @@ export default function App() {
       <Modal
         visible={nowPlayingOpen && Boolean(currentTrack)}
         animationType="slide"
-        onRequestClose={() => setNowPlayingOpen(false)}
+        onRequestClose={() => {
+          if (nowView !== 'cover') {
+            setNowView('cover');
+          } else {
+            setNowPlayingOpen(false);
+          }
+        }}
       >
         {currentTrack && (
           <SafeAreaView style={styles.modalContainer}>
@@ -2374,7 +2547,12 @@ export default function App() {
 
                 <TouchableOpacity
                   style={styles.ctrlBtn}
-                  onPress={() => musicController.cycleRepeatMode()}
+                  onPress={() => {
+                    const mode = musicController.cycleRepeatMode();
+                    if (mode === 'all') showToast('Repeat semua lagu');
+                    else if (mode === 'one') showToast('Repeat 1 lagu');
+                    else showToast('Repeat dimatikan');
+                  }}
                 >
                   <View style={styles.repeatWrap}>
                     <Ionicons
@@ -2518,8 +2696,62 @@ export default function App() {
                 </TouchableOpacity>
               </View>
             </View>
+
+            {toast ? (
+              <View style={styles.toastBox} pointerEvents="none">
+                <Text style={styles.toastTxt}>{toast}</Text>
+              </View>
+            ) : null}
           </SafeAreaView>
         )}
+      </Modal>
+
+      {/* Rename Playlist Modal */}
+      <Modal
+        visible={Boolean(renameTarget)}
+        transparent
+        animationType="fade"
+        onRequestClose={() => setRenameTarget(null)}
+      >
+        <View style={styles.renameBackdrop}>
+          <View style={styles.renameCard}>
+            <Text style={styles.renameTitle}>Ganti Nama Playlist</Text>
+            <TextInput
+              style={styles.renameInput}
+              value={renameTarget?.name ?? ''}
+              onChangeText={(txt) =>
+                setRenameTarget((prev) => (prev ? { ...prev, name: txt } : null))
+              }
+              placeholder="Nama playlist baru..."
+              placeholderTextColor={theme.textMuted}
+              autoFocus
+              returnKeyType="done"
+              onSubmitEditing={() => {
+                if (renameTarget) {
+                  renamePlaylist(renameTarget.id, renameTarget.name);
+                }
+              }}
+            />
+            <View style={styles.renameBtnRow}>
+              <TouchableOpacity
+                style={styles.secondaryBtn}
+                onPress={() => setRenameTarget(null)}
+              >
+                <Text style={styles.secondaryBtnTxt}>Batal</Text>
+              </TouchableOpacity>
+              <TouchableOpacity
+                style={styles.primaryBtn}
+                onPress={() => {
+                  if (renameTarget) {
+                    renamePlaylist(renameTarget.id, renameTarget.name);
+                  }
+                }}
+              >
+                <Text style={styles.primaryBtnTxt}>Simpan</Text>
+              </TouchableOpacity>
+            </View>
+          </View>
+        </View>
       </Modal>
 
       {/* Modals & Action Sheets */}
@@ -2956,6 +3188,59 @@ function createStyles(t: SonataTheme) {
       alignItems: 'center',
       justifyContent: 'center',
     },
+    filterBox: {
+      flexDirection: 'row',
+      alignItems: 'center',
+      gap: 8,
+      backgroundColor: t.surface,
+      borderWidth: 1,
+      borderColor: t.border,
+      borderRadius: 12,
+      paddingHorizontal: 12,
+      height: 40,
+      marginBottom: 8,
+    },
+    filterInput: {
+      flex: 1,
+      color: t.text,
+      fontSize: 13,
+      paddingVertical: 0,
+    },
+    renameBackdrop: {
+      flex: 1,
+      backgroundColor: 'rgba(0,0,0,0.6)',
+      justifyContent: 'center',
+      padding: 24,
+    },
+    renameCard: {
+      backgroundColor: t.surface,
+      borderRadius: 16,
+      borderWidth: 1,
+      borderColor: t.border,
+      padding: 18,
+    },
+    renameTitle: {
+      color: t.text,
+      fontSize: 16,
+      fontWeight: '700',
+      marginBottom: 12,
+    },
+    renameInput: {
+      backgroundColor: t.bg,
+      borderWidth: 1,
+      borderColor: t.border,
+      borderRadius: 10,
+      paddingHorizontal: 12,
+      paddingVertical: 10,
+      color: t.text,
+      fontSize: 14,
+      marginBottom: 16,
+    },
+    renameBtnRow: {
+      flexDirection: 'row',
+      justifyContent: 'flex-end',
+      gap: 10,
+    },
     toastBox: {
       position: 'absolute',
       bottom: 130,
@@ -2992,6 +3277,14 @@ function createStyles(t: SonataTheme) {
       height: 38,
       borderRadius: 19,
       backgroundColor: t.accent,
+      alignItems: 'center',
+      justifyContent: 'center',
+    },
+    miniNextBtn: {
+      width: 34,
+      height: 34,
+      borderRadius: 17,
+      backgroundColor: t.surface,
       alignItems: 'center',
       justifyContent: 'center',
     },
