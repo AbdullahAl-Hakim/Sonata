@@ -253,8 +253,12 @@ class MusicController {
     index: number,
     options?: { force?: boolean; shuffleNow?: boolean },
   ): Promise<void> {
-    if (index < 0 || index >= list.length) return;
-    const target = list[index];
+    if (list.length === 0) return;
+    const startIndex = options?.shuffleNow
+      ? Math.floor(Math.random() * list.length)
+      : index;
+    if (startIndex < 0 || startIndex >= list.length) return;
+    const target = list[startIndex];
 
     await this.ensureSetup();
 
@@ -276,14 +280,14 @@ class MusicController {
     }
 
     if (this.shuffleMode !== 'off') {
-      this.queue = shuffleWithCurrentFirst(this.originalQueue, index);
+      this.queue = shuffleWithCurrentFirst(this.originalQueue, startIndex);
       await this.loadAndPlayIndex(0);
       if (this.shuffleMode === 'smart') {
         this.applySmartRecommendations().catch(() => {});
       }
     } else {
       this.queue = [...this.originalQueue];
-      await this.loadAndPlayIndex(index);
+      await this.loadAndPlayIndex(startIndex);
     }
   }
 

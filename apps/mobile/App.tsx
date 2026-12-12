@@ -2,6 +2,7 @@ import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   ActivityIndicator,
   Alert,
+  BackHandler,
   FlatList,
   Image,
   Modal,
@@ -63,6 +64,14 @@ const DOWNLOAD_DIR = `${FileSystem.documentDirectory ?? ''}sonata_downloads/`;
 
 type TabKey = 'home' | 'search' | 'offline' | 'library';
 type NowPlayingView = 'cover' | 'lyrics' | 'queue';
+type NavEntry =
+  | { kind: 'tab'; tab: TabKey }
+  | { kind: 'favorites' }
+  | { kind: 'playlist'; playlistId: string }
+  | { kind: 'album'; album: AlbumDetail }
+  | { kind: 'artist'; artist: ArtistDetail };
+
+const MAX_NAV_HISTORY = 30;
 
 function formatBytes(bytes: number): string {
   if (!bytes || bytes <= 0) return '';
@@ -90,6 +99,9 @@ export default function App() {
 
   const [tab, setTab] = useState<TabKey>('home');
   const [query, setQuery] = useState('');
+  const navHistoryRef = useRef<NavEntry[]>([]);
+  const navRequestIdRef = useRef(0);
+  const lastBackPressRef = useRef(0);
 
   const [recommendedTracks, setRecommendedTracks] = useState<Track[]>([]);
   const [homeAlbums, setHomeAlbums] = useState<AlbumSummary[]>([]);
@@ -187,6 +199,223 @@ export default function App() {
       setToast((prev) => (prev === msg ? null : prev));
     }, 2400);
   }
+
+  function isSameNavEntry(a: NavEntry, b: NavEntry): boolean {
+    if (a.kind !== b.kind) return false;
+    switch (a.kind) {
+      case 'tab':
+        return a.tab === (b as { kind: 'tab'; tab: TabKey }).tab;
+      case 'favorites':
+        return true;
+      case 'playlist':
+        return (
+          a.playlistId ===
+          (b as { kind: 'playlist'; playlistId: string }).playlistId
+        );
+      case 'album':
+        return (
+          a.album.browseId ===
+          (b as { kind: 'album'; album: AlbumDetail }).album.browseId
+        );
+      case 'artist':
+        return (
+          a.artist.browseId ===
+          (b as { kind: 'artist'; artist: ArtistDetail }).artist.browseId
+        );
+    }
+  }
+
+  function getCurrentNavEntry(): NavEntry {
+    if (activeAlbum) return { kind: 'album', album: activeAlbum };
+    if (activeArtist) return { kind: 'artist', artist: activeArtist };
+    if (tab === 'library' && activePlaylistId) {
+      return { kind: 'playlist', playlistId: activePlaylistId };
+    }
+    if (tab === 'library' && viewingFavorites) {
+      return { kind: 'favorites' };
+    }
+    return { kind: 'tab', tab };
+  }
+
+  function pushHistory(entry?: NavEntry) {
+    const snap = entry ?? getCurrentNavEntry();
+    const stack = navHistoryRef.current;
+    const last = stack[stack.length - 1];
+    if (last && isSameNavEntry(last, snap)) return;
+    stack.push(snap);
+    if (stack.length > MAX_NAV_HISTORY) {
+      stack.splice(0, stack.length - MAX_NAV_HISTORY);
+    }
+  }
+
+  function applyNavEntry(entry: NavEntry) {
+    navRequestIdRef.current += 1;
+    setAlbumLoading(false);
+    setArtistLoading(false);
+    switch (entry.kind) {
+      case 'album':
+        setActiveAlbum(entry.album);
+        setActiveArtist(null);
+        break;
+      case 'artist':
+        setActiveArtist(entry.artist);
+        setActiveAlbum(null);
+        break;
+      case 'playlist':
+        setActiveAlbum(null);
+        setActiveArtist(null);
+        setViewingFavorites(false);
+        setTab('library');
+        setActivePlaylistId(entry.playlistId);
+        break;
+      case 'favorites':
+        setActiveAlbum(null);
+        setActiveArtist(null);
+        setActivePlaylistId(null);
+        setTab('library');
+        setViewingFavorites(true);
+        break;
+      case 'tab':
+        setActiveAlbum(null);
+        setActiveArtist(null);
+        setActivePlaylistId(null);
+        setViewingFavorites(false);
+        setTab(entry.tab);
+        break;
+    }
+  }
+
+  function navigateToTab(nextTab: TabKey) {
+    const inSubView = Boolean(
+      activeAlbum ||
+        activeArtist ||
+        albumLoading ||
+        artistLoading ||
+        activePlaylistId ||
+        viewingFavorites,
+    );
+    if (tab === nextTab && !inSubView) return;
+    if (!albumLoading && !artistLoading) {
+      pushHistory();
+    }
+    navRequestIdRef.current += 1;
+    setAlbumLoading(false);
+    setArtistLoading(false);
+    setActiveAlbum(null);
+    setActiveArtist(null);
+    setActivePlaylistId(null);
+    setViewingFavorites(false);
+    setTab(nextTab);
+  }
+
+  function openPlaylistView(playlistId: string) {
+    if (!albumLoading && !artistLoading) {
+      pushHistory();
+    }
+    navRequestIdRef.current += 1;
+    setAlbumLoading(false);
+    setArtistLoading(false);
+    setActiveAlbum(null);
+    setActiveArtist(null);
+    setViewingFavorites(false);
+    setTab('library');
+    setActivePlaylistId(playlistId);
+  }
+
+  function openFavoritesView() {
+    if (!albumLoading && !artistLoading) {
+      pushHistory();
+    }
+    navRequestIdRef.current += 1;
+    setAlbumLoading(false);
+    setArtistLoading(false);
+    setActiveAlbum(null);
+    setActiveArtist(null);
+    setActivePlaylistId(null);
+    setTab('library');
+    setViewingFavorites(true);
+  }
+
+  function goBack(fromHardwareBack = false): boolean {
+    if (fromHardwareBack) {
+      if (actionTrack) {
+        setActionTrack(null);
+        return true;
+      }
+      if (playlistModalState.visible) {
+        setPlaylistModalState({ visible: false, track: null });
+        return true;
+      }
+      if (sleepModalOpen) {
+        setSleepModalOpen(false);
+        return true;
+      }
+      if (aiModalOpen) {
+        setAiModalOpen(false);
+        return true;
+      }
+      if (settingsOpen) {
+        setSettingsOpen(false);
+        return true;
+      }
+      if (nowPlayingOpen) {
+        setNowPlayingOpen(false);
+        return true;
+      }
+    }
+
+    while (navHistoryRef.current.length > 0) {
+      const prev = navHistoryRef.current.pop()!;
+      if (
+        prev.kind === 'playlist' &&
+        !playlists.some((p) => p.id === prev.playlistId)
+      ) {
+        continue;
+      }
+      applyNavEntry(prev);
+      return true;
+    }
+
+    if (
+      albumLoading ||
+      artistLoading ||
+      activeAlbum ||
+      activeArtist ||
+      activePlaylistId ||
+      viewingFavorites
+    ) {
+      applyNavEntry({ kind: 'tab', tab });
+      return true;
+    }
+
+    if (tab !== 'home') {
+      applyNavEntry({ kind: 'tab', tab: 'home' });
+      return true;
+    }
+
+    if (fromHardwareBack) {
+      const now = Date.now();
+      if (now - lastBackPressRef.current < 2000) {
+        return false;
+      }
+      lastBackPressRef.current = now;
+      showToast('Tekan sekali lagi untuk keluar');
+      return true;
+    }
+
+    return false;
+  }
+
+  const goBackRef = useRef(goBack);
+  goBackRef.current = goBack;
+
+  useEffect(() => {
+    if (Platform.OS !== 'android') return;
+    const sub = BackHandler.addEventListener('hardwareBackPress', () =>
+      goBackRef.current(true),
+    );
+    return () => sub.remove();
+  }, []);
 
   // Sync downloads map with background controller
   useEffect(() => {
@@ -394,10 +623,7 @@ export default function App() {
     const next = [newPl, ...playlists];
     setPlaylists(next);
     persistPlaylists(next).catch(() => {});
-    setActiveAlbum(null);
-    setActiveArtist(null);
-    setTab('library');
-    setActivePlaylistId(newPl.id);
+    openPlaylistView(newPl.id);
     showToast(`Playlist "${name}" dibuat (${tracks.length} lagu)`);
   }
 
@@ -682,36 +908,59 @@ export default function App() {
   }
 
   async function openAlbum(browseId: string) {
+    if (!albumLoading && !artistLoading) {
+      pushHistory();
+    }
+    const reqId = ++navRequestIdRef.current;
+    setArtistLoading(false);
+    setActiveArtist(null);
     setAlbumLoading(true);
     setActiveAlbum(null);
     try {
       const detail = await api.getAlbum(browseId);
+      if (reqId !== navRequestIdRef.current) return;
       setActiveAlbum(detail);
     } catch (err) {
+      if (reqId !== navRequestIdRef.current) return;
       Alert.alert(
         'Gagal membuka album',
         err instanceof Error ? err.message : 'Periksa koneksi internet',
       );
+      const prev = navHistoryRef.current.pop();
+      if (prev) applyNavEntry(prev);
     } finally {
-      setAlbumLoading(false);
+      if (reqId === navRequestIdRef.current) {
+        setAlbumLoading(false);
+      }
     }
   }
 
   async function openArtistById(browseId: string) {
     setNowPlayingOpen(false);
+    if (!albumLoading && !artistLoading) {
+      pushHistory();
+    }
+    const reqId = ++navRequestIdRef.current;
+    setAlbumLoading(false);
     setActiveAlbum(null);
     setArtistLoading(true);
     setActiveArtist(null);
     try {
       const detail = await api.getArtist(browseId);
+      if (reqId !== navRequestIdRef.current) return;
       setActiveArtist(detail);
     } catch (err) {
+      if (reqId !== navRequestIdRef.current) return;
       Alert.alert(
         'Gagal membuka artis',
         err instanceof Error ? err.message : 'Periksa koneksi internet',
       );
+      const prev = navHistoryRef.current.pop();
+      if (prev) applyNavEntry(prev);
     } finally {
-      setArtistLoading(false);
+      if (reqId === navRequestIdRef.current) {
+        setArtistLoading(false);
+      }
     }
   }
 
@@ -719,19 +968,30 @@ export default function App() {
     const clean = artistName?.trim();
     if (!clean) return;
     setNowPlayingOpen(false);
+    if (!albumLoading && !artistLoading) {
+      pushHistory();
+    }
+    const reqId = ++navRequestIdRef.current;
+    setAlbumLoading(false);
     setActiveAlbum(null);
     setArtistLoading(true);
     setActiveArtist(null);
     try {
       const detail = await api.getArtistByName(clean);
+      if (reqId !== navRequestIdRef.current) return;
       setActiveArtist(detail);
     } catch (err) {
+      if (reqId !== navRequestIdRef.current) return;
       Alert.alert(
         'Gagal membuka artis',
         err instanceof Error ? err.message : 'Periksa koneksi internet',
       );
+      const prev = navHistoryRef.current.pop();
+      if (prev) applyNavEntry(prev);
     } finally {
-      setArtistLoading(false);
+      if (reqId === navRequestIdRef.current) {
+        setArtistLoading(false);
+      }
     }
   }
 
@@ -849,13 +1109,7 @@ export default function App() {
           </TouchableOpacity>
           <TouchableOpacity
             style={styles.headerIconBtn}
-            onPress={() => {
-              setActiveAlbum(null);
-              setActiveArtist(null);
-              setActivePlaylistId(null);
-              setViewingFavorites(false);
-              setTab('search');
-            }}
+            onPress={() => navigateToTab('search')}
           >
             <Ionicons name="search" size={20} color={theme.textSecondary} />
           </TouchableOpacity>
@@ -892,7 +1146,7 @@ export default function App() {
           <ScrollView contentContainerStyle={styles.scrollContent}>
             <TouchableOpacity
               style={styles.backBtn}
-              onPress={() => setActiveAlbum(null)}
+              onPress={() => goBack()}
             >
               <Ionicons name="arrow-back" size={18} color={theme.accent} />
               <Text style={styles.backBtnTxt}>Kembali</Text>
@@ -960,7 +1214,7 @@ export default function App() {
           <ScrollView contentContainerStyle={styles.scrollContent}>
             <TouchableOpacity
               style={styles.backBtn}
-              onPress={() => setActiveArtist(null)}
+              onPress={() => goBack()}
             >
               <Ionicons name="arrow-back" size={18} color={theme.accent} />
               <Text style={styles.backBtnTxt}>Kembali</Text>
@@ -1380,6 +1634,35 @@ export default function App() {
                 <Text style={styles.helperTxt}>
                   Tersimpan di penyimpanan HP dan dapat diputar tanpa internet.
                 </Text>
+                {downloadedList.length > 0 && (
+                  <View style={[styles.heroBtnRow, { marginTop: 12 }]}>
+                    <TouchableOpacity
+                      style={styles.primaryBtn}
+                      onPress={() =>
+                        playFromList(
+                          downloadedList.map((d) => d.track),
+                          0,
+                        )
+                      }
+                    >
+                      <Ionicons name="play" size={16} color={theme.onAccent} />
+                      <Text style={styles.primaryBtnTxt}>Putar</Text>
+                    </TouchableOpacity>
+                    <TouchableOpacity
+                      style={styles.secondaryBtn}
+                      onPress={() =>
+                        playFromList(
+                          downloadedList.map((d) => d.track),
+                          0,
+                          { shuffleNow: true },
+                        )
+                      }
+                    >
+                      <Ionicons name="shuffle" size={16} color={theme.accent} />
+                      <Text style={styles.secondaryBtnTxt}>Acak</Text>
+                    </TouchableOpacity>
+                  </View>
+                )}
               </View>
             }
             ListEmptyComponent={
@@ -1409,10 +1692,10 @@ export default function App() {
             <View style={styles.sectionHeaderRow}>
               <TouchableOpacity
                 style={styles.backBtn}
-                onPress={() => setActivePlaylistId(null)}
+                onPress={() => goBack()}
               >
                 <Ionicons name="arrow-back" size={18} color={theme.accent} />
-                <Text style={styles.backBtnTxt}>Koleksi</Text>
+                <Text style={styles.backBtnTxt}>Kembali</Text>
               </TouchableOpacity>
               <TouchableOpacity
                 onPress={() => deletePlaylist(activePlaylist.id)}
@@ -1502,14 +1785,34 @@ export default function App() {
               <View>
                 <TouchableOpacity
                   style={styles.backBtn}
-                  onPress={() => setViewingFavorites(false)}
+                  onPress={() => goBack()}
                 >
                   <Ionicons name="arrow-back" size={18} color={theme.accent} />
-                  <Text style={styles.backBtnTxt}>Koleksi</Text>
+                  <Text style={styles.backBtnTxt}>Kembali</Text>
                 </TouchableOpacity>
                 <Text style={[styles.sectionTitle, { marginBottom: 12 }]}>
                   Lagu Favorit ({likedTracks.length})
                 </Text>
+                {likedTracks.length > 0 && (
+                  <View style={[styles.heroBtnRow, { marginTop: 0, marginBottom: 14 }]}>
+                    <TouchableOpacity
+                      style={styles.primaryBtn}
+                      onPress={() => playFromList(likedTracks, 0)}
+                    >
+                      <Ionicons name="play" size={16} color={theme.onAccent} />
+                      <Text style={styles.primaryBtnTxt}>Putar</Text>
+                    </TouchableOpacity>
+                    <TouchableOpacity
+                      style={styles.secondaryBtn}
+                      onPress={() =>
+                        playFromList(likedTracks, 0, { shuffleNow: true })
+                      }
+                    >
+                      <Ionicons name="shuffle" size={16} color={theme.accent} />
+                      <Text style={styles.secondaryBtnTxt}>Acak</Text>
+                    </TouchableOpacity>
+                  </View>
+                )}
               </View>
             }
             ListEmptyComponent={
@@ -1540,7 +1843,7 @@ export default function App() {
             <TouchableOpacity
               style={styles.libraryCard}
               activeOpacity={0.8}
-              onPress={() => setViewingFavorites(true)}
+              onPress={() => openFavoritesView()}
             >
               <View style={[styles.libraryIconBox, { backgroundColor: theme.accentSoft }]}>
                 <Ionicons name="heart" size={24} color={theme.accent} />
@@ -1549,6 +1852,18 @@ export default function App() {
                 <Text style={styles.title}>Lagu Favorit</Text>
                 <Text style={styles.artist}>{likedTracks.length} lagu</Text>
               </View>
+              {likedTracks.length > 0 && (
+                <TouchableOpacity
+                  style={styles.cardShuffleBtn}
+                  activeOpacity={0.75}
+                  onPress={(e) => {
+                    e.stopPropagation();
+                    playFromList(likedTracks, 0, { shuffleNow: true });
+                  }}
+                >
+                  <Ionicons name="shuffle" size={18} color={theme.accent} />
+                </TouchableOpacity>
+              )}
               <Ionicons
                 name="chevron-forward"
                 size={18}
@@ -1624,7 +1939,7 @@ export default function App() {
                   key={pl.id}
                   style={styles.libraryCard}
                   activeOpacity={0.8}
-                  onPress={() => setActivePlaylistId(pl.id)}
+                  onPress={() => openPlaylistView(pl.id)}
                 >
                   {pl.tracks[0]?.thumbnail ? (
                     <Image
@@ -1651,6 +1966,18 @@ export default function App() {
                     </Text>
                     <Text style={styles.artist}>{pl.tracks.length} lagu</Text>
                   </View>
+                  {pl.tracks.length > 0 && (
+                    <TouchableOpacity
+                      style={styles.cardShuffleBtn}
+                      activeOpacity={0.75}
+                      onPress={(e) => {
+                        e.stopPropagation();
+                        playFromList(pl.tracks, 0, { shuffleNow: true });
+                      }}
+                    >
+                      <Ionicons name="shuffle" size={18} color={theme.accent} />
+                    </TouchableOpacity>
+                  )}
                   <Ionicons
                     name="chevron-forward"
                     size={18}
@@ -1753,15 +2080,7 @@ export default function App() {
             <TouchableOpacity
               key={item.key}
               style={styles.tabItem}
-              onPress={() => {
-                setActiveAlbum(null);
-                setActiveArtist(null);
-                if (item.key !== 'library') {
-                  setActivePlaylistId(null);
-                  setViewingFavorites(false);
-                }
-                setTab(item.key);
-              }}
+              onPress={() => navigateToTab(item.key)}
             >
               <Ionicons
                 name={isActive ? item.icon : item.iconOff}
@@ -2628,6 +2947,14 @@ function createStyles(t: SonataTheme) {
       height: 50,
       borderRadius: 12,
       backgroundColor: t.surfaceAlt,
+    },
+    cardShuffleBtn: {
+      width: 36,
+      height: 36,
+      borderRadius: 18,
+      backgroundColor: t.accentSoft,
+      alignItems: 'center',
+      justifyContent: 'center',
     },
     toastBox: {
       position: 'absolute',
