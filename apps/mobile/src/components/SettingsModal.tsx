@@ -1,6 +1,6 @@
-import React from 'react';
+import React, { useEffect } from 'react';
 import {
-  Modal,
+  BackHandler,
   Platform,
   SafeAreaView,
   ScrollView,
@@ -71,8 +71,19 @@ export function SettingsModal({
 }: SettingsModalProps) {
   const t = currentTheme;
 
+  useEffect(() => {
+    if (!visible) return;
+    const sub = BackHandler.addEventListener('hardwareBackPress', () => {
+      onClose();
+      return true;
+    });
+    return () => sub.remove();
+  }, [visible, onClose]);
+
+  if (!visible) return null;
+
   return (
-    <Modal visible={visible} animationType="slide" onRequestClose={onClose}>
+    <View style={[styles.overlay, { backgroundColor: t.bg }]}>
       <SafeAreaView style={[styles.container, { backgroundColor: t.bg }]}>
         <View
           style={[
@@ -257,15 +268,20 @@ export function SettingsModal({
           </View>
 
           <Text style={[styles.versionTxt, { color: t.textMuted }]}>
-            Sonata v0.4.1 • Personal Music Player
+            Sonata v0.4.2 • Personal Music Player
           </Text>
         </ScrollView>
       </SafeAreaView>
-    </Modal>
+    </View>
   );
 }
 
 const styles = StyleSheet.create({
+  overlay: {
+    ...StyleSheet.absoluteFillObject,
+    zIndex: 1000,
+    elevation: 20,
+  },
   container: { flex: 1 },
   header: {
     flexDirection: 'row',

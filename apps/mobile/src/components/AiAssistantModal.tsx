@@ -1,10 +1,10 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import {
   ActivityIndicator,
   Alert,
+  BackHandler,
   Image,
   Keyboard,
-  Modal,
   Platform,
   SafeAreaView,
   ScrollView,
@@ -57,6 +57,15 @@ export function AiAssistantModal({
   onAddTracksToQueue,
 }: AiAssistantModalProps) {
   const t = theme;
+
+  useEffect(() => {
+    if (!visible) return;
+    const sub = BackHandler.addEventListener('hardwareBackPress', () => {
+      onClose();
+      return true;
+    });
+    return () => sub.remove();
+  }, [visible, onClose]);
 
   const [prompt, setPrompt] = useState('');
   const [imageUri, setImageUri] = useState<string | null>(null);
@@ -198,8 +207,10 @@ export function AiAssistantModal({
     onClose();
   }
 
+  if (!visible) return null;
+
   return (
-    <Modal visible={visible} animationType="slide" onRequestClose={onClose}>
+    <View style={[styles.overlay, { backgroundColor: t.bg }]}>
       <SafeAreaView style={[styles.container, { backgroundColor: t.bg }]}>
         <View
           style={[
@@ -566,11 +577,16 @@ export function AiAssistantModal({
           )}
         </ScrollView>
       </SafeAreaView>
-    </Modal>
+    </View>
   );
 }
 
 const styles = StyleSheet.create({
+  overlay: {
+    ...StyleSheet.absoluteFillObject,
+    zIndex: 1000,
+    elevation: 20,
+  },
   container: { flex: 1 },
   header: {
     flexDirection: 'row',

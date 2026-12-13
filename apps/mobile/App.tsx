@@ -55,6 +55,7 @@ import {
 import { PlaylistModal } from './src/components/PlaylistModal';
 import { SettingsModal } from './src/components/SettingsModal';
 import { AiAssistantModal } from './src/components/AiAssistantModal';
+import { OfflinePlaylistModal } from './src/components/OfflinePlaylistModal';
 
 const ANDROID_TOP_INSET =
   Platform.OS === 'android' ? (RNStatusBar.currentHeight ?? 32) : 0;
@@ -153,6 +154,7 @@ export default function App() {
   const [sleepModalOpen, setSleepModalOpen] = useState(false);
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [aiModalOpen, setAiModalOpen] = useState(false);
+  const [offlinePlaylistOpen, setOfflinePlaylistOpen] = useState(false);
 
   // Playback state synced with background TrackPlayer service
   const [playerSnap, setPlayerSnap] = useState(() =>
@@ -1781,6 +1783,17 @@ export default function App() {
                     <Ionicons name="shuffle" size={16} color={theme.accent} />
                     <Text style={styles.secondaryBtnTxt}>Acak</Text>
                   </TouchableOpacity>
+                  <TouchableOpacity
+                    style={styles.secondaryBtn}
+                    onPress={() => setOfflinePlaylistOpen(true)}
+                  >
+                    <Ionicons
+                      name="add-circle-outline"
+                      size={16}
+                      color={theme.accent}
+                    />
+                    <Text style={styles.secondaryBtnTxt}>Playlist</Text>
+                  </TouchableOpacity>
                 </View>
               )}
               {(downloadedList.length > 3 || offlineFilter.length > 0) && (
@@ -2884,6 +2897,14 @@ export default function App() {
           clearSearchHistory();
           showToast('Riwayat pencarian dihapus');
         }}
+      />
+
+      <OfflinePlaylistModal
+        visible={offlinePlaylistOpen}
+        theme={theme}
+        tracks={downloadedList.map((d) => d.track)}
+        onClose={() => setOfflinePlaylistOpen(false)}
+        onCreatePlaylist={createPlaylistWithTracks}
       />
 
       <AiAssistantModal
