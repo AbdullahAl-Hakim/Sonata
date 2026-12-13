@@ -17,7 +17,7 @@ Unduh versi terbaru langsung dari halaman **GitHub Releases**:
 
 ## Preview Aplikasi (Android)
 
-| Beranda & Mini Player | Koleksi & Playlist Pribadi | Now Playing / Preview |
+| Beranda & Mini Player | Koleksi & Playlist Pribadi | AI Local Feature |
 | :---: | :---: | :---: |
 | <img src="docs/screenshots/home.jpg" alt="Sonata Beranda" width="240" /> | <img src="docs/screenshots/library.jpg" alt="Sonata Koleksi" width="240" /> | <img src="https://github.com/user-attachments/assets/945f4577-7868-42bc-92a2-cf9933a028ac" alt="Sonata Preview" width="240" /> |
 
