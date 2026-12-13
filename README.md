@@ -7,14 +7,30 @@
 
 ---
 
+## Download APK (Android arm64)
+
+Unduh versi terbaru langsung dari halaman **GitHub Releases**:
+
+👉 **[Download Sonata Latest APK](https://github.com/AbdullahAl-Hakim/Sonata/releases/latest)**
+
+---
+
+## Preview Aplikasi (Android)
+
+| Beranda & Mini Player | Koleksi & Playlist Pribadi |
+| :---: | :---: |
+| <img src="docs/screenshots/home.jpg" alt="Sonata Beranda" width="280" /> | <img src="docs/screenshots/library.jpg" alt="Sonata Koleksi" width="280" /> |
+
+---
+
 ## Fitur Utama
 
-- **Pemutaran Musik & Latar Belakang** — Mendukung pemutaran di background dengan kontrol notifikasi media (`react-native-track-player`), Mini Player dengan tombol Play/Pause & Next, serta layar Now Playing penuh.
-- **Pencarian & Eksplorasi** — Cari lagu, album, dan artis lengkap dengan riwayat pencarian, halaman detail album & artis, serta rekomendasi beranda dengan *pull-to-refresh*.
+- **Pemutaran Musik & Latar Belakang** — Mendukung pemutaran di background dengan kontrol notifikasi media (`react-native-track-player`), Mini Player dengan tombol Play/Pause & Next, layar Now Playing penuh, serta **simpan otomatis lagu & posisi terakhir** saat aplikasi ditutup.
+- **Pencarian Langsung (Live Search) & Eksplorasi** — Hasil lagu, album, dan artis muncul otomatis saat mengetik lengkap dengan riwayat pencarian, halaman detail album & artis, serta rekomendasi beranda dengan *pull-to-refresh*.
 - **Unduhan Offline** — Simpan lagu ke penyimpanan lokal HP agar dapat diputar kapan saja tanpa koneksi internet, lengkap dengan tombol Putar/Acak dan filter pencarian cepat.
 - **Koleksi & Playlist Pribadi** — Kelola Lagu Favorit, Artis Favorit, dan Playlist Pribadi (buat, ganti nama, hapus, unduh seluruh playlist, filter lagu, dan tombol Shuffle langsung).
 - **Kontrol Pemutaran Lanjutan** — Mode Shuffle, Smart Shuffle, Auto-Radio, Repeat (`Off` / `Semua` / `1 Lagu`), tampilan Lirik, Antrean (*Queue*), dan Sleep Timer.
-- **Personalisasi & Asisten AI** — Pilihan tema warna, mode tampilan teks (Romaji / Asli), serta AI Music Assistant berbasis Gemini (menggunakan API key pribadi).
+- **Personalisasi & Sonata AI Lokal** — Pilihan tema warna, mode tampilan teks (Romaji / Indonesia / Asli), serta **Sonata AI Lokal** berbasis OCR on-device (Latin & Jepang) untuk membaca screenshot playlist + rekomendasi langsung dari YouTube Music tanpa API key.
 
 ---
 
@@ -24,13 +40,15 @@
 Sonata/
 ├── apps/mobile/       # Aplikasi Android utama (Expo + React Native + TypeScript)
 ├── apps/web/          # Web Player (Vite + React + TypeScript)
+├── docs/screenshots/  # Preview screenshot aplikasi Android
 ├── packages/shared/   # Shared TypeScript types & API client
+├── scripts/           # Skrip otomatisasi release APK ke GitHub Releases
 └── services/api/      # Layanan backend opsional (FastAPI + ytmusicapi + yt-dlp)
 ```
 
 ---
 
-## Build APK Android (Lokal)
+## Build & Release APK Android (Lokal)
 
 Pastikan **Java 17** dan **Android SDK** sudah terpasang di komputer:
 
@@ -42,6 +60,11 @@ cd apps/mobile/android
 Hasil build APK tersedia di:
 ```text
 apps/mobile/android/app/build/outputs/apk/release/app-release.apk
+```
+
+Untuk build sekaligus publish ke **GitHub Releases** via `gh`:
+```bash
+npm run release:apk -- 0.4.1
 ```
 
 ---

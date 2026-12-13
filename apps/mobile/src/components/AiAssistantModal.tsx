@@ -3,6 +3,7 @@ import {
   ActivityIndicator,
   Alert,
   Image,
+  Keyboard,
   Modal,
   Platform,
   SafeAreaView,
@@ -221,7 +222,13 @@ export function AiAssistantModal({
           <View style={{ width: 38 }} />
         </View>
 
-        <ScrollView contentContainerStyle={styles.content}>
+        <ScrollView
+          style={{ flex: 1 }}
+          contentContainerStyle={styles.content}
+          nestedScrollEnabled
+          keyboardShouldPersistTaps="handled"
+          overScrollMode="always"
+        >
           {/* Local Mode Info Banner */}
           <View
             style={[
@@ -310,7 +317,9 @@ export function AiAssistantModal({
               onChangeText={setPrompt}
               placeholder='Contoh: "Carikan lagu J-Pop" atau "Buat playlist dari gambar ini"'
               placeholderTextColor={t.textMuted}
-              multiline
+              returnKeyType="done"
+              blurOnSubmit
+              onSubmitEditing={() => Keyboard.dismiss()}
             />
 
             <ScrollView
@@ -590,7 +599,8 @@ const styles = StyleSheet.create({
   },
   content: {
     padding: 16,
-    paddingBottom: 36,
+    paddingBottom: 64,
+    flexGrow: 1,
   },
   modeBanner: {
     flexDirection: 'row',
@@ -671,10 +681,8 @@ const styles = StyleSheet.create({
     borderWidth: 1,
     borderRadius: 12,
     paddingHorizontal: 12,
-    paddingVertical: 10,
-    minHeight: 72,
+    paddingVertical: 12,
     fontSize: 14,
-    textAlignVertical: 'top',
     marginTop: 6,
   },
   chipRow: {

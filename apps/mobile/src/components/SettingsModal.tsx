@@ -92,7 +92,14 @@ export function SettingsModal({
           <View style={{ width: 38 }} />
         </View>
 
-        <ScrollView contentContainerStyle={styles.content}>
+        <ScrollView
+          style={{ flex: 1 }}
+          contentContainerStyle={styles.content}
+          nestedScrollEnabled
+          keyboardShouldPersistTaps="handled"
+          showsVerticalScrollIndicator
+          overScrollMode="always"
+        >
           {/* 1. Text / Language Display Mode */}
           <Text style={[styles.sectionTitle, { color: t.text }]}>
             Bahasa & Teks Lagu
@@ -250,7 +257,7 @@ export function SettingsModal({
           </View>
 
           <Text style={[styles.versionTxt, { color: t.textMuted }]}>
-            Sonata v0.4.0 • Personal Music Player
+            Sonata v0.4.1 • Personal Music Player
           </Text>
         </ScrollView>
       </SafeAreaView>
@@ -282,7 +289,8 @@ const styles = StyleSheet.create({
   },
   content: {
     padding: 16,
-    paddingBottom: 36,
+    paddingBottom: 64,
+    flexGrow: 1,
   },
   sectionTitle: {
     fontSize: 14,

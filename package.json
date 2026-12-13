@@ -9,6 +9,7 @@
     "dev:web": "npm --workspace=@music-app/web run dev",
     "build:web": "npm --workspace=@music-app/web run build",
     "dev:mobile": "npm --workspace=@music-app/mobile run start",
-    "typecheck": "npm --workspace=@music-app/shared run typecheck && npm --workspace=@music-app/web run typecheck"
+    "typecheck": "npm --workspace=@music-app/shared run typecheck && npm --workspace=@music-app/web run typecheck",
+    "release:apk": "bash scripts/release-apk.sh"
   }
 }
