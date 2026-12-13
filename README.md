@@ -19,7 +19,8 @@ Unduh versi terbaru langsung dari halaman **GitHub Releases**:
 
 | Beranda & Mini Player | Koleksi & Playlist Pribadi |
 | :---: | :---: |
-| <img src="docs/screenshots/home.jpg" alt="Sonata Beranda" width="280" /> | <img src="docs/screenshots/library.jpg" alt="Sonata Koleksi" width="280" /> |
+| <img src="docs/screenshots/home.jpg" alt="Sonata Beranda" width="280" /> | <img src="docs/screenshots/library.jpg" alt="Sonata Koleksi" width="280" /> | <img width="720" height="1612" alt="image" src="https://github.com/user-attachments/assets/945f4577-7868-42bc-92a2-cf9933a028ac" /> |
+
 
 ---
 
