@@ -39,3 +39,18 @@ allprojects {
         maven { url 'https://www.jitpack.io' }
     }
 }
+
+subprojects { subproject ->
+    subproject.plugins.withId("com.android.library") {
+        if (subproject.android.namespace == null) {
+            def manifestFile = subproject.file("src/main/AndroidManifest.xml")
+            if (manifestFile.exists()) {
+                def manifest = new XmlSlurper().parse(manifestFile)
+                def pkg = manifest.@package?.toString()
+                if (pkg) {
+                    subproject.android.namespace = pkg
+                }
+            }
+        }
+    }
+}

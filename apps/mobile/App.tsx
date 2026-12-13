@@ -2,6 +2,7 @@ import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   ActivityIndicator,
   Alert,
+  AppState,
   BackHandler,
   FlatList,
   Image,
@@ -32,8 +33,6 @@ import type { ArtistDetail, ArtistSummary } from './src/innertube';
 import {
   loadPersistedAppData,
   persistDownloads,
-  persistGeminiApiKey,
-  persistGeminiModel,
   persistLiked,
   persistPlaylists,
   persistPlayStats,
@@ -47,7 +46,6 @@ import {
 } from './src/storage';
 import { getThemeById, type SonataTheme, type ThemeId } from './src/themes';
 import { textLocalizer, type TextDisplayMode } from './src/textLocalizer';
-import { DEFAULT_GEMINI_MODEL } from './src/aiAssistant';
 import { SeekBar } from './src/components/SeekBar';
 import { TrackActionSheet } from './src/components/TrackActionSheet';
 import {
@@ -85,8 +83,6 @@ export default function App() {
 
   const [themeId, setThemeId] = useState<ThemeId>('crimson');
   const [textMode, setTextMode] = useState<TextDisplayMode>('romaji');
-  const [geminiApiKey, setGeminiApiKey] = useState('');
-  const [geminiModel, setGeminiModel] = useState(DEFAULT_GEMINI_MODEL);
   const [, setLocTick] = useState(0);
   const theme = useMemo(() => getThemeById(themeId), [themeId]);
   const styles = useMemo(() => createStyles(theme), [theme]);
@@ -100,6 +96,8 @@ export default function App() {
 
   const [tab, setTab] = useState<TabKey>('home');
   const [query, setQuery] = useState('');
+  const [searchLoading, setSearchLoading] = useState(false);
+  const searchRequestIdRef = useRef(0);
   const navHistoryRef = useRef<NavEntry[]>([]);
   const navRequestIdRef = useRef(0);
   const lastBackPressRef = useRef(0);
@@ -177,7 +175,11 @@ export default function App() {
     playerSnap.buffering ||
     playbackState.state === State.Buffering ||
     playbackState.state === State.Loading;
-  const positionSec = Math.floor(progress.position || 0);
+  const positionSec = Math.floor(
+    playerSnap.restoredPendingLoad
+      ? playerSnap.restoredPositionSec
+      : progress.position || 0,
+  );
   const durationSec = Math.floor(
     progress.duration || currentTrack?.durationSeconds || 0,
   );
@@ -525,16 +527,51 @@ export default function App() {
         setSavedArtists(data.savedArtists);
         setThemeId(data.themeId);
         setTextMode(data.textMode);
-        setGeminiApiKey(data.geminiApiKey);
-        setGeminiModel(data.geminiModel);
+        musicController.restorePlaybackState(data.lastPlayback).catch(() => {});
       })
       .catch(() => {});
+
+    const appStateSub = AppState.addEventListener('change', (nextState) => {
+      if (nextState === 'background' || nextState === 'inactive') {
+        musicController.savePlaybackSnapshot().catch(() => {});
+      }
+    });
 
     return () => {
       unsub();
       unsubLoc();
+      appStateSub.remove();
     };
   }, []);
+
+  // Periodically save playback position while playing so force-close preserves progress
+  useEffect(() => {
+    if (!isPlaying) return;
+    const id = setInterval(() => {
+      musicController.savePlaybackSnapshot().catch(() => {});
+    }, 10000);
+    return () => clearInterval(id);
+  }, [isPlaying]);
+
+  // Debounced live search while typing (like Spotify)
+  useEffect(() => {
+    if (tab !== 'search') return;
+    const trimmed = query.trim();
+    if (trimmed.length === 0) {
+      searchRequestIdRef.current += 1;
+      setSearchLoading(false);
+      setSearchTracks([]);
+      setSearchAlbums([]);
+      setSearchArtists([]);
+      return;
+    }
+    if (trimmed.length < 2) return;
+
+    const timer = setTimeout(() => {
+      handleSearch(trimmed, { saveHistory: false });
+    }, 350);
+    return () => clearTimeout(timer);
+  }, [query, tab]);
 
   // Taste seeds for personalized recommendations
   const seedKey = useMemo(() => {
@@ -639,20 +676,6 @@ export default function App() {
   async function selectTextMode(mode: TextDisplayMode) {
     setTextMode(mode);
     await persistTextMode(mode).catch(() => {});
-  }
-
-  async function saveGeminiKey(key: string) {
-    const trimmed = key.trim();
-    setGeminiApiKey(trimmed);
-    await persistGeminiApiKey(trimmed).catch(() => {});
-    showToast(trimmed ? 'Gemini API Key disimpan' : 'Gemini API Key dihapus');
-  }
-
-  async function selectGeminiModel(model: string) {
-    const clean = model.replace(/^models\//, '').trim() || DEFAULT_GEMINI_MODEL;
-    setGeminiModel(clean);
-    await persistGeminiModel(clean).catch(() => {});
-    showToast(`Model AI: ${clean}`);
   }
 
   function createPlaylistWithTracks(name: string, tracks: Track[]) {
@@ -922,33 +945,49 @@ export default function App() {
     await persistDownloads(next).catch(() => {});
   }
 
-  async function handleSearch(overrideQuery?: string) {
+  async function handleSearch(
+    overrideQuery?: string,
+    options?: { saveHistory?: boolean },
+  ) {
     const trimmed = (overrideQuery ?? query).trim();
     if (!trimmed) return;
-    if (overrideQuery !== undefined) setQuery(trimmed);
+    if (overrideQuery !== undefined && overrideQuery !== query) {
+      setQuery(trimmed);
+    }
 
-    const nextHist = [
-      trimmed,
-      ...searchHistory.filter((q) => q.toLowerCase() !== trimmed.toLowerCase()),
-    ].slice(0, 10);
-    setSearchHistory(nextHist);
-    persistSearchHistory(nextHist).catch(() => {});
+    if (options?.saveHistory !== false) {
+      const nextHist = [
+        trimmed,
+        ...searchHistory.filter(
+          (q) => q.toLowerCase() !== trimmed.toLowerCase(),
+        ),
+      ].slice(0, 10);
+      setSearchHistory(nextHist);
+      persistSearchHistory(nextHist).catch(() => {});
+    }
 
-    setLoading(true);
+    const reqId = ++searchRequestIdRef.current;
+    setSearchLoading(true);
     setError(null);
     try {
       const [artistsRes, songsRes, albumsRes] = await Promise.all([
-        api.searchArtists(trimmed, 8).catch(() => ({ query: trimmed, artists: [] })),
+        api
+          .searchArtists(trimmed, 8)
+          .catch(() => ({ query: trimmed, artists: [] })),
         api.searchSongs(trimmed, 25),
         api.searchAlbums(trimmed, 10),
       ]);
+      if (reqId !== searchRequestIdRef.current) return;
       setSearchArtists(artistsRes.artists);
       setSearchTracks(songsRes.tracks);
       setSearchAlbums(albumsRes.albums);
     } catch (err) {
+      if (reqId !== searchRequestIdRef.current) return;
       setError(err instanceof Error ? err.message : 'Gagal mencari lagu');
     } finally {
-      setLoading(false);
+      if (reqId === searchRequestIdRef.current) {
+        setSearchLoading(false);
+      }
     }
   }
 
@@ -1528,12 +1567,19 @@ export default function App() {
                   placeholder="Cari lagu, album, atau artis..."
                   placeholderTextColor={theme.textMuted}
                   returnKeyType="search"
-                  onSubmitEditing={() => handleSearch()}
+                  onSubmitEditing={() =>
+                    handleSearch(query, { saveHistory: true })
+                  }
                 />
+                {searchLoading && (
+                  <ActivityIndicator size="small" color={theme.accent} />
+                )}
                 {query.length > 0 && (
                   <TouchableOpacity
                     onPress={() => {
+                      searchRequestIdRef.current += 1;
                       setQuery('');
+                      setSearchLoading(false);
                       setSearchTracks([]);
                       setSearchAlbums([]);
                       setSearchArtists([]);
@@ -1547,18 +1593,11 @@ export default function App() {
                   </TouchableOpacity>
                 )}
               </View>
-              <TouchableOpacity
-                style={styles.searchBtn}
-                onPress={() => handleSearch()}
-              >
-                <Text style={styles.searchBtnTxt}>Cari</Text>
-              </TouchableOpacity>
             </View>
 
             {searchHistory.length > 0 &&
-              !loading &&
-              (query.trim().length === 0 ||
-                (searchTracks.length === 0 && searchAlbums.length === 0)) && (
+              !searchLoading &&
+              query.trim().length === 0 && (
                 <View style={styles.section}>
                   <View style={styles.sectionHeaderRow}>
                     <Text style={styles.sectionTitle}>Riwayat Pencarian</Text>
@@ -1571,7 +1610,9 @@ export default function App() {
                       <View key={item} style={styles.historyChip}>
                         <TouchableOpacity
                           style={styles.historyChipMain}
-                          onPress={() => handleSearch(item)}
+                          onPress={() =>
+                            handleSearch(item, { saveHistory: true })
+                          }
                         >
                           <Ionicons
                             name="time-outline"
@@ -1595,7 +1636,10 @@ export default function App() {
                 </View>
               )}
 
-            {loading ? (
+            {searchLoading &&
+            searchTracks.length === 0 &&
+            searchAlbums.length === 0 &&
+            searchArtists.length === 0 ? (
               <ActivityIndicator
                 size="large"
                 color={theme.accent}
@@ -2821,8 +2865,6 @@ export default function App() {
         visible={settingsOpen}
         currentTheme={theme}
         textMode={textMode}
-        geminiApiKey={geminiApiKey}
-        geminiModel={geminiModel}
         autoRadio={playerSnap.autoRadio}
         offlineCount={downloadedList.length}
         offlineSizeText={
@@ -2837,8 +2879,6 @@ export default function App() {
           textLocalizer.clearCache().catch(() => {});
           showToast('Cache terjemahan dibersihkan');
         }}
-        onSaveGeminiKey={saveGeminiKey}
-        onSelectGeminiModel={selectGeminiModel}
         onToggleAutoRadio={() => musicController.toggleAutoRadio()}
         onClearSearchHistory={() => {
           clearSearchHistory();
@@ -2850,12 +2890,8 @@ export default function App() {
         visible={aiModalOpen}
         theme={theme}
         api={api}
-        geminiApiKey={geminiApiKey}
-        geminiModel={geminiModel}
         playlists={playlists}
         onClose={() => setAiModalOpen(false)}
-        onSaveGeminiKey={saveGeminiKey}
-        onSelectGeminiModel={selectGeminiModel}
         onCreatePlaylistWithTracks={createPlaylistWithTracks}
         onAddTracksToPlaylist={addTracksToPlaylist}
         onPlayTracksNow={(tracks) => {

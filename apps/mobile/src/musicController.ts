@@ -6,6 +6,10 @@ import TrackPlayer, {
 import * as FileSystem from 'expo-file-system';
 import { formatArtists, type Track } from '@music-app/shared';
 import { StandaloneMusicClient } from './innertube';
+import {
+  persistLastPlayback,
+  type PersistedPlaybackState,
+} from './storage';
 
 export interface DownloadedTrack {
   track: Track;
@@ -34,6 +38,8 @@ export interface PlayerSnapshot {
   radioLoading: boolean;
   sleepTimerMode: SleepTimerMode;
   sleepTimerEndsAt: number | null;
+  restoredPositionSec: number;
+  restoredPendingLoad: boolean;
 }
 
 function shuffleWithCurrentFirst(list: Track[], currentIndex: number): Track[] {
@@ -71,6 +77,9 @@ class MusicController {
   private sleepTimerMode: SleepTimerMode = 'off';
   private sleepTimerEndsAt: number | null = null;
   private sleepTimerHandle: ReturnType<typeof setTimeout> | null = null;
+
+  private restoredPendingLoad = false;
+  private restoredPositionSec = 0;
 
   private listeners = new Set<() => void>();
   private onRecordPlay?: (track: Track) => void;
@@ -118,7 +127,98 @@ class MusicController {
       radioLoading: this.radioLoading,
       sleepTimerMode: this.sleepTimerMode,
       sleepTimerEndsAt: this.sleepTimerEndsAt,
+      restoredPositionSec: this.restoredPositionSec,
+      restoredPendingLoad: this.restoredPendingLoad,
     };
+  }
+
+  async savePlaybackSnapshot(positionOverrideSec?: number): Promise<void> {
+    if (this.queue.length === 0 || this.currentIndex < 0) return;
+
+    let positionSec =
+      positionOverrideSec !== undefined
+        ? positionOverrideSec
+        : this.restoredPendingLoad
+          ? this.restoredPositionSec
+          : 0;
+
+    if (positionOverrideSec === undefined && !this.restoredPendingLoad) {
+      try {
+        const prog = await TrackPlayer.getProgress();
+        if (Number.isFinite(prog.position)) {
+          positionSec = Math.max(0, Math.floor(prog.position));
+        }
+      } catch {
+        // ignore if player not ready
+      }
+    }
+
+    // Cap persisted queue to 100 tracks centered around currentIndex
+    let persistedQueue = this.queue;
+    let persistedIndex = this.currentIndex;
+    if (this.queue.length > 100) {
+      const start = Math.max(
+        0,
+        Math.min(this.currentIndex - 20, this.queue.length - 100),
+      );
+      persistedQueue = this.queue.slice(start, start + 100);
+      persistedIndex = this.currentIndex - start;
+    }
+
+    await persistLastPlayback({
+      queue: persistedQueue,
+      currentIndex: persistedIndex,
+      positionSec,
+      repeatMode: this.repeatMode,
+      shuffleMode: this.shuffleMode,
+      autoRadio: this.autoRadio,
+    }).catch(() => {});
+  }
+
+  async restorePlaybackState(
+    saved: PersistedPlaybackState | null,
+  ): Promise<void> {
+    if (!saved || !Array.isArray(saved.queue) || saved.queue.length === 0) {
+      return;
+    }
+    // Do not overwrite if a track is already loaded in memory
+    if (this.queue.length > 0 && this.currentIndex >= 0) return;
+
+    const safeIndex = Math.max(
+      0,
+      Math.min(saved.currentIndex ?? 0, saved.queue.length - 1),
+    );
+    const current = saved.queue[safeIndex];
+    if (!current) return;
+
+    this.queue = [...saved.queue];
+    this.originalQueue = [...saved.queue];
+    this.currentIndex = safeIndex;
+    this.repeatMode = saved.repeatMode || 'off';
+    this.shuffleMode = saved.shuffleMode || 'off';
+    this.autoRadio = saved.autoRadio ?? true;
+    this.playingOffline = Boolean(this.downloads[current.videoId]);
+
+    // Check if TrackPlayer is already playing this track in the background
+    let alreadyActiveInPlayer = false;
+    try {
+      await this.ensureSetup();
+      const active = await TrackPlayer.getActiveTrack();
+      if (active && active.id === current.videoId) {
+        alreadyActiveInPlayer = true;
+      }
+    } catch {
+      // ignore
+    }
+
+    if (alreadyActiveInPlayer) {
+      this.restoredPendingLoad = false;
+      this.restoredPositionSec = 0;
+    } else {
+      this.restoredPendingLoad = true;
+      this.restoredPositionSec = Math.max(0, saved.positionSec || 0);
+    }
+    this.emit();
   }
 
   clearError() {
@@ -182,7 +282,10 @@ class MusicController {
     return this.initPromise;
   }
 
-  private async loadAndPlayIndex(index: number): Promise<void> {
+  private async loadAndPlayIndex(
+    index: number,
+    initialPositionSec = 0,
+  ): Promise<void> {
     if (index < 0 || index >= this.queue.length) return;
     const target = this.queue[index];
 
@@ -190,6 +293,8 @@ class MusicController {
     this.error = null;
     this.buffering = true;
     this.currentIndex = index;
+    this.restoredPendingLoad = false;
+    this.restoredPositionSec = 0;
     this.emit();
 
     try {
@@ -230,9 +335,13 @@ class MusicController {
         artwork: target.thumbnail || undefined,
         duration: target.durationSeconds || undefined,
       });
+      if (initialPositionSec > 1) {
+        await TrackPlayer.seekTo(initialPositionSec).catch(() => {});
+      }
       await TrackPlayer.play();
 
       this.onRecordPlay?.(target);
+      this.savePlaybackSnapshot(Math.floor(initialPositionSec)).catch(() => {});
     } catch (err) {
       if (reqId !== this.playRequestId) return;
       this.error =
@@ -314,6 +423,7 @@ class MusicController {
     ];
     this.originalQueue = [...this.originalQueue, track];
     this.emit();
+    this.savePlaybackSnapshot().catch(() => {});
   }
 
   addToQueue(track: Track): void {
@@ -324,6 +434,7 @@ class MusicController {
     this.queue = [...this.queue, track];
     this.originalQueue = [...this.originalQueue, track];
     this.emit();
+    this.savePlaybackSnapshot().catch(() => {});
   }
 
   removeFromQueue(index: number): void {
@@ -342,6 +453,7 @@ class MusicController {
       this.originalQueue = this.originalQueue.filter((_, i) => i !== origIdx);
     }
     this.emit();
+    this.savePlaybackSnapshot().catch(() => {});
   }
 
   async toggleShuffle(): Promise<ShuffleMode> {
@@ -508,9 +620,24 @@ class MusicController {
 
   async togglePlay(): Promise<void> {
     await this.ensureSetup();
+    if (
+      this.restoredPendingLoad &&
+      this.currentIndex >= 0 &&
+      this.queue[this.currentIndex]
+    ) {
+      await this.loadAndPlayIndex(this.currentIndex, this.restoredPositionSec);
+      return;
+    }
     const { state } = await TrackPlayer.getPlaybackState();
     if (state === State.Playing) {
       await TrackPlayer.pause();
+      this.savePlaybackSnapshot().catch(() => {});
+    } else if (
+      (state === State.None || state === State.Stopped) &&
+      this.currentIndex >= 0 &&
+      this.queue[this.currentIndex]
+    ) {
+      await this.loadAndPlayIndex(this.currentIndex, this.restoredPositionSec);
     } else {
       await TrackPlayer.play();
     }
@@ -609,8 +736,16 @@ class MusicController {
   }
 
   async seekTo(seconds: number): Promise<void> {
+    const safeSec = Math.max(0, seconds);
+    if (this.restoredPendingLoad) {
+      this.restoredPositionSec = Math.floor(safeSec);
+      this.emit();
+      this.savePlaybackSnapshot(this.restoredPositionSec).catch(() => {});
+      return;
+    }
     await this.ensureSetup();
-    await TrackPlayer.seekTo(Math.max(0, seconds));
+    await TrackPlayer.seekTo(safeSec);
+    this.savePlaybackSnapshot(Math.floor(safeSec)).catch(() => {});
   }
 }
 

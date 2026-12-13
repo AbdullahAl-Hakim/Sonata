@@ -1,10 +1,13 @@
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import type { Track } from '@music-app/shared';
-import type { DownloadedTrack } from './musicController';
+import type {
+  DownloadedTrack,
+  RepeatMode,
+  ShuffleMode,
+} from './musicController';
 import type { ArtistSummary } from './innertube';
 import type { ThemeId } from './themes';
 import type { TextDisplayMode } from './textLocalizer';
-import { DEFAULT_GEMINI_MODEL } from './aiAssistant';
 
 export const STORAGE_KEYS = {
   LIKED: 'sonata_mobile_liked_v1',
@@ -16,8 +19,7 @@ export const STORAGE_KEYS = {
   SAVED_ARTISTS: 'sonata_mobile_saved_artists_v1',
   THEME: 'sonata_mobile_theme_v1',
   TEXT_MODE: 'sonata_mobile_text_mode_v1',
-  GEMINI_KEY: 'sonata_mobile_gemini_key_v1',
-  GEMINI_MODEL: 'sonata_mobile_gemini_model_v1',
+  LAST_PLAYBACK: 'sonata_mobile_last_playback_v1',
 };
 
 export interface PlayStat {
@@ -34,6 +36,15 @@ export interface CustomPlaylist {
   tracks: Track[];
 }
 
+export interface PersistedPlaybackState {
+  queue: Track[];
+  currentIndex: number;
+  positionSec: number;
+  repeatMode: RepeatMode;
+  shuffleMode: ShuffleMode;
+  autoRadio: boolean;
+}
+
 export interface PersistedAppData {
   likedTracks: Track[];
   downloads: Record<string, DownloadedTrack>;
@@ -44,8 +55,7 @@ export interface PersistedAppData {
   savedArtists: ArtistSummary[];
   themeId: ThemeId;
   textMode: TextDisplayMode;
-  geminiApiKey: string;
-  geminiModel: string;
+  lastPlayback: PersistedPlaybackState | null;
 }
 
 function safeParse<T>(raw: string | null, fallback: T): T {
@@ -68,8 +78,7 @@ export async function loadPersistedAppData(): Promise<PersistedAppData> {
     savedArtists,
     savedTheme,
     savedTextMode,
-    savedGeminiKey,
-    savedGeminiModel,
+    savedLastPlayback,
   ] = await Promise.all([
     AsyncStorage.getItem(STORAGE_KEYS.LIKED),
     AsyncStorage.getItem(STORAGE_KEYS.DOWNLOADS),
@@ -80,8 +89,7 @@ export async function loadPersistedAppData(): Promise<PersistedAppData> {
     AsyncStorage.getItem(STORAGE_KEYS.SAVED_ARTISTS),
     AsyncStorage.getItem(STORAGE_KEYS.THEME),
     AsyncStorage.getItem(STORAGE_KEYS.TEXT_MODE),
-    AsyncStorage.getItem(STORAGE_KEYS.GEMINI_KEY),
-    AsyncStorage.getItem(STORAGE_KEYS.GEMINI_MODEL),
+    AsyncStorage.getItem(STORAGE_KEYS.LAST_PLAYBACK),
   ]);
 
   return {
@@ -94,8 +102,10 @@ export async function loadPersistedAppData(): Promise<PersistedAppData> {
     savedArtists: safeParse<ArtistSummary[]>(savedArtists, []),
     themeId: (savedTheme as ThemeId) || 'crimson',
     textMode: (savedTextMode as TextDisplayMode) || 'romaji',
-    geminiApiKey: savedGeminiKey || '',
-    geminiModel: savedGeminiModel || DEFAULT_GEMINI_MODEL,
+    lastPlayback: safeParse<PersistedPlaybackState | null>(
+      savedLastPlayback,
+      null,
+    ),
   };
 }
 
@@ -149,15 +159,15 @@ export async function persistTextMode(mode: TextDisplayMode): Promise<void> {
   await AsyncStorage.setItem(STORAGE_KEYS.TEXT_MODE, mode);
 }
 
-export async function persistGeminiApiKey(key: string): Promise<void> {
-  if (!key.trim()) {
-    await AsyncStorage.removeItem(STORAGE_KEYS.GEMINI_KEY);
-  } else {
-    await AsyncStorage.setItem(STORAGE_KEYS.GEMINI_KEY, key.trim());
+export async function persistLastPlayback(
+  state: PersistedPlaybackState | null,
+): Promise<void> {
+  if (!state || state.queue.length === 0) {
+    await AsyncStorage.removeItem(STORAGE_KEYS.LAST_PLAYBACK);
+    return;
   }
-}
-
-export async function persistGeminiModel(model: string): Promise<void> {
-  const clean = model.replace(/^models\//, '').trim() || DEFAULT_GEMINI_MODEL;
-  await AsyncStorage.setItem(STORAGE_KEYS.GEMINI_MODEL, clean);
+  await AsyncStorage.setItem(
+    STORAGE_KEYS.LAST_PLAYBACK,
+    JSON.stringify(state),
+  );
 }

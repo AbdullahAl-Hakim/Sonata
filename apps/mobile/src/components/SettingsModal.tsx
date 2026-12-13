@@ -1,7 +1,5 @@
-import React, { useEffect, useState } from 'react';
+import React from 'react';
 import {
-  ActivityIndicator,
-  Alert,
   Modal,
   Platform,
   SafeAreaView,
@@ -10,18 +8,12 @@ import {
   StyleSheet,
   Switch,
   Text,
-  TextInput,
   TouchableOpacity,
   View,
 } from 'react-native';
 import { Ionicons } from '@expo/vector-icons';
 import { SONATA_THEMES, type SonataTheme, type ThemeId } from '../themes';
 import type { TextDisplayMode } from '../textLocalizer';
-import {
-  fetchAvailableGeminiModels,
-  PRESET_GEMINI_MODELS,
-  type GeminiModelInfo,
-} from '../aiAssistant';
 
 const ANDROID_TOP_INSET =
   Platform.OS === 'android' ? (RNStatusBar.currentHeight ?? 32) : 0;
@@ -30,8 +22,6 @@ interface SettingsModalProps {
   visible: boolean;
   currentTheme: SonataTheme;
   textMode: TextDisplayMode;
-  geminiApiKey: string;
-  geminiModel: string;
   autoRadio: boolean;
   offlineCount: number;
   offlineSizeText: string;
@@ -39,8 +29,6 @@ interface SettingsModalProps {
   onSelectTheme: (themeId: ThemeId) => void;
   onSelectTextMode: (mode: TextDisplayMode) => void;
   onClearTranslationCache: () => void;
-  onSaveGeminiKey: (key: string) => void;
-  onSelectGeminiModel: (model: string) => void;
   onToggleAutoRadio: () => void;
   onClearSearchHistory: () => void;
 }
@@ -71,8 +59,6 @@ export function SettingsModal({
   visible,
   currentTheme,
   textMode,
-  geminiApiKey,
-  geminiModel,
   autoRadio,
   offlineCount,
   offlineSizeText,
@@ -80,57 +66,13 @@ export function SettingsModal({
   onSelectTheme,
   onSelectTextMode,
   onClearTranslationCache,
-  onSaveGeminiKey,
-  onSelectGeminiModel,
   onToggleAutoRadio,
   onClearSearchHistory,
 }: SettingsModalProps) {
-  const [keyDraft, setKeyDraft] = useState(geminiApiKey);
-  const [showKey, setShowKey] = useState(false);
-  const [modelDraft, setModelDraft] = useState(geminiModel);
-  const [availableModels, setAvailableModels] =
-    useState<GeminiModelInfo[]>(PRESET_GEMINI_MODELS);
-  const [loadingModels, setLoadingModels] = useState(false);
-
-  useEffect(() => {
-    if (visible) {
-      setKeyDraft(geminiApiKey);
-      setModelDraft(geminiModel);
-    }
-  }, [visible, geminiApiKey, geminiModel]);
-
-  async function handleFetchModels() {
-    const activeKey = keyDraft.trim() || geminiApiKey.trim();
-    if (!activeKey) {
-      Alert.alert('API Key Kosong', 'Masukkan Gemini API Key terlebih dahulu.');
-      return;
-    }
-    setLoadingModels(true);
-    try {
-      const list = await fetchAvailableGeminiModels(activeKey);
-      if (list.length > 0) {
-        setAvailableModels(list);
-      } else {
-        Alert.alert('Info', 'Tidak ditemukan model generateContent.');
-      }
-    } catch (err) {
-      Alert.alert(
-        'Gagal Memuat Model',
-        err instanceof Error ? err.message : 'Periksa koneksi atau API Key.',
-      );
-    } finally {
-      setLoadingModels(false);
-    }
-  }
-
   const t = currentTheme;
 
   return (
-    <Modal
-      visible={visible}
-      animationType="slide"
-      onRequestClose={onClose}
-    >
+    <Modal visible={visible} animationType="slide" onRequestClose={onClose}>
       <SafeAreaView style={[styles.container, { backgroundColor: t.bg }]}>
         <View
           style={[
@@ -144,7 +86,9 @@ export function SettingsModal({
           >
             <Ionicons name="arrow-back" size={20} color={t.text} />
           </TouchableOpacity>
-          <Text style={[styles.headerTitle, { color: t.text }]}>Pengaturan</Text>
+          <Text style={[styles.headerTitle, { color: t.text }]}>
+            Pengaturan
+          </Text>
           <View style={{ width: 38 }} />
         </View>
 
@@ -201,177 +145,7 @@ export function SettingsModal({
             </TouchableOpacity>
           </View>
 
-          {/* 2. Sonata AI (Gemini API Key) */}
-          <Text style={[styles.sectionTitle, { color: t.text }]}>
-            Sonata AI (Gemini)
-          </Text>
-          <View
-            style={[
-              styles.card,
-              { backgroundColor: t.surface, borderColor: t.border },
-            ]}
-          >
-            <View style={styles.rowBetween}>
-              <Text style={[styles.label, { color: t.text }]}>
-                Gemini API Key
-              </Text>
-              <View
-                style={[
-                  styles.statusBadge,
-                  {
-                    backgroundColor: geminiApiKey
-                      ? t.accentSoft
-                      : t.surfaceAlt,
-                  },
-                ]}
-              >
-                <Text
-                  style={[
-                    styles.statusBadgeTxt,
-                    { color: geminiApiKey ? t.accent : t.textMuted },
-                  ]}
-                >
-                  {geminiApiKey ? 'Aktif' : 'Belum Diatur'}
-                </Text>
-              </View>
-            </View>
-            <Text style={[styles.helperTxt, { color: t.textMuted }]}>
-              Disimpan lokal di HP untuk fitur baca screenshot playlist &
-              rekomendasi AI (gratis di Google AI Studio).
-            </Text>
-
-            <View style={styles.keyInputRow}>
-              <TextInput
-                style={[
-                  styles.keyInput,
-                  {
-                    backgroundColor: t.surfaceAlt,
-                    borderColor: t.border,
-                    color: t.text,
-                  },
-                ]}
-                value={keyDraft}
-                onChangeText={setKeyDraft}
-                placeholder="AIzaSy..."
-                placeholderTextColor={t.textMuted}
-                secureTextEntry={!showKey}
-                autoCapitalize="none"
-                autoCorrect={false}
-              />
-              <TouchableOpacity
-                style={[styles.eyeBtn, { backgroundColor: t.surfaceAlt }]}
-                onPress={() => setShowKey((v) => !v)}
-              >
-                <Ionicons
-                  name={showKey ? 'eye-off-outline' : 'eye-outline'}
-                  size={18}
-                  color={t.textSecondary}
-                />
-              </TouchableOpacity>
-            </View>
-
-            <TouchableOpacity
-              style={[styles.saveBtn, { backgroundColor: t.accent }]}
-              onPress={() => onSaveGeminiKey(keyDraft)}
-            >
-              <Text style={[styles.saveBtnTxt, { color: t.onAccent }]}>
-                Simpan API Key
-              </Text>
-            </TouchableOpacity>
-
-            <View
-              style={[
-                styles.modelSection,
-                { borderTopColor: t.border },
-              ]}
-            >
-              <View style={styles.rowBetween}>
-                <Text style={[styles.label, { color: t.text }]}>Model AI</Text>
-                <TouchableOpacity
-                  style={styles.refreshModelBtn}
-                  disabled={loadingModels}
-                  onPress={handleFetchModels}
-                >
-                  {loadingModels ? (
-                    <ActivityIndicator size="small" color={t.accent} />
-                  ) : (
-                    <Ionicons
-                      name="cloud-download-outline"
-                      size={15}
-                      color={t.accent}
-                    />
-                  )}
-                  <Text style={[styles.refreshModelTxt, { color: t.accent }]}>
-                    {loadingModels ? 'Memuat...' : 'Muat Daftar Model'}
-                  </Text>
-                </TouchableOpacity>
-              </View>
-
-              <View style={styles.modelChipWrap}>
-                {availableModels.map((m) => {
-                  const active = geminiModel === m.id;
-                  return (
-                    <TouchableOpacity
-                      key={m.id}
-                      style={[
-                        styles.modelChip,
-                        {
-                          backgroundColor: active ? t.accent : t.surfaceAlt,
-                          borderColor: active ? t.accent : t.border,
-                        },
-                      ]}
-                      onPress={() => {
-                        setModelDraft(m.id);
-                        onSelectGeminiModel(m.id);
-                      }}
-                    >
-                      <Text
-                        style={[
-                          styles.modelChipTxt,
-                          { color: active ? t.onAccent : t.textSecondary },
-                        ]}
-                      >
-                        {m.id}
-                      </Text>
-                    </TouchableOpacity>
-                  );
-                })}
-              </View>
-
-              <View style={styles.keyInputRow}>
-                <TextInput
-                  style={[
-                    styles.keyInput,
-                    {
-                      backgroundColor: t.surfaceAlt,
-                      borderColor: t.border,
-                      color: t.text,
-                    },
-                  ]}
-                  value={modelDraft}
-                  onChangeText={setModelDraft}
-                  placeholder="Atau ketik nama model manual..."
-                  placeholderTextColor={t.textMuted}
-                  autoCapitalize="none"
-                  autoCorrect={false}
-                />
-                <TouchableOpacity
-                  style={[styles.applyModelBtn, { backgroundColor: t.accent }]}
-                  onPress={() => {
-                    if (modelDraft.trim()) {
-                      onSelectGeminiModel(modelDraft.trim());
-                    }
-                  }}
-                >
-                  <Text style={[styles.saveBtnTxt, { color: t.onAccent }]}>
-                    Pakai
-                  </Text>
-                </TouchableOpacity>
-              </View>
-            </View>
-          </View>
-
-          {/* 3. Theme Picker */}
+          {/* 2. Theme Picker */}
           <Text style={[styles.sectionTitle, { color: t.text }]}>
             Tema Sonata
           </Text>
@@ -428,7 +202,7 @@ export function SettingsModal({
             })}
           </View>
 
-          {/* 4. Playback & Storage */}
+          {/* 3. Playback & Storage */}
           <Text style={[styles.sectionTitle, { color: t.text }]}>
             Pemutaran & Penyimpanan
           </Text>
@@ -440,7 +214,9 @@ export function SettingsModal({
           >
             <View style={styles.rowBetween}>
               <View style={{ flex: 1, marginRight: 12 }}>
-                <Text style={[styles.label, { color: t.text }]}>Auto-Radio</Text>
+                <Text style={[styles.label, { color: t.text }]}>
+                  Auto-Radio
+                </Text>
                 <Text style={[styles.helperTxt, { color: t.textMuted }]}>
                   Otomatis memutar lagu serupa saat antrean habis.
                 </Text>
@@ -453,12 +229,7 @@ export function SettingsModal({
               />
             </View>
 
-            <View
-              style={[
-                styles.dividerRow,
-                { borderTopColor: t.border },
-              ]}
-            >
+            <View style={[styles.dividerRow, { borderTopColor: t.border }]}>
               <Text style={[styles.label, { color: t.text }]}>
                 Lagu Offline Tersimpan
               </Text>
@@ -479,7 +250,7 @@ export function SettingsModal({
           </View>
 
           <Text style={[styles.versionTxt, { color: t.textMuted }]}>
-            Sonata v0.3.3 • Personal Music Player
+            Sonata v0.4.0 • Personal Music Player
           </Text>
         </ScrollView>
       </SafeAreaView>
@@ -554,80 +325,6 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     justifyContent: 'space-between',
     marginBottom: 6,
-  },
-  statusBadge: {
-    paddingHorizontal: 10,
-    paddingVertical: 4,
-    borderRadius: 99,
-  },
-  statusBadgeTxt: {
-    fontSize: 11,
-    fontWeight: '700',
-  },
-  keyInputRow: {
-    flexDirection: 'row',
-    gap: 8,
-    marginTop: 10,
-  },
-  keyInput: {
-    flex: 1,
-    borderWidth: 1,
-    borderRadius: 10,
-    paddingHorizontal: 12,
-    paddingVertical: 9,
-    fontSize: 13,
-  },
-  eyeBtn: {
-    width: 42,
-    borderRadius: 10,
-    alignItems: 'center',
-    justifyContent: 'center',
-  },
-  saveBtn: {
-    marginTop: 10,
-    paddingVertical: 11,
-    borderRadius: 10,
-    alignItems: 'center',
-  },
-  saveBtnTxt: {
-    fontSize: 13,
-    fontWeight: '700',
-  },
-  modelSection: {
-    borderTopWidth: 1,
-    marginTop: 14,
-    paddingTop: 14,
-  },
-  refreshModelBtn: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 5,
-  },
-  refreshModelTxt: {
-    fontSize: 12,
-    fontWeight: '700',
-  },
-  modelChipWrap: {
-    flexDirection: 'row',
-    flexWrap: 'wrap',
-    gap: 7,
-    marginTop: 8,
-  },
-  modelChip: {
-    borderWidth: 1,
-    borderRadius: 99,
-    paddingHorizontal: 11,
-    paddingVertical: 6,
-  },
-  modelChipTxt: {
-    fontSize: 11,
-    fontWeight: '700',
-  },
-  applyModelBtn: {
-    paddingHorizontal: 14,
-    borderRadius: 10,
-    alignItems: 'center',
-    justifyContent: 'center',
   },
   themeRow: {
     flexDirection: 'row',
