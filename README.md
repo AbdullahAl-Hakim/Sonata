@@ -15,11 +15,17 @@ Unduh versi terbaru langsung dari halaman **GitHub Releases**:
 
 ---
 
-## Preview Aplikasi (Android)
+## Preview Aplikasi
 
-| Beranda & Mini Player | Koleksi & Playlist Pribadi | AI Local Feature |
-| :---: | :---: | :---: |
-| <img src="docs/screenshots/home.jpg" alt="Sonata Beranda" width="240" /> | <img src="docs/screenshots/library.jpg" alt="Sonata Koleksi" width="240" /> | <img src="https://github.com/user-attachments/assets/945f4577-7868-42bc-92a2-cf9933a028ac" alt="Sonata Preview" width="240" /> |
+### Desktop (Linux / Windows — Rust + Tauri v2)
+
+<img src="docs/screenshots/desktop.png" alt="Sonata Desktop Preview" width="100%" />
+
+### Android (APK)
+
+| Beranda & Mini Player | Koleksi & Playlist Pribadi | Sonata Connect (Remote & Sync) | Sonata AI Lokal |
+| :---: | :---: | :---: | :---: |
+| <img src="docs/screenshots/home.jpg" alt="Sonata Beranda" width="210" /> | <img src="docs/screenshots/library.jpg" alt="Sonata Koleksi" width="210" /> | <img src="docs/screenshots/connect.jpg" alt="Sonata Connect" width="210" /> | <img src="docs/screenshots/ai.jpg" alt="Sonata AI Lokal" width="210" /> |
 
 ---
 
