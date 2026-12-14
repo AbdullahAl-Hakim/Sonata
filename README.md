@@ -7,11 +7,17 @@
 
 ---
 
-## Download Release (Android & Desktop)
+## Download Sonata (v0.5.0)
 
-Unduh versi terbaru langsung dari halaman **GitHub Releases**:
+Unduh langsung sesuai perangkatmu atau lihat semua versi di **[GitHub Releases](https://github.com/AbdullahAl-Hakim/Sonata/releases/latest)**:
 
-👉 **[Download Sonata Latest Release](https://github.com/AbdullahAl-Hakim/Sonata/releases/latest)**
+| Platform | Format | Direct Download |
+| :--- | :--- | :--- |
+| **Android** (`arm64-v8a`) | `.apk` | [Download Sonata-v0.5.0-arm64.apk](https://github.com/AbdullahAl-Hakim/Sonata/releases/download/v0.5.0/Sonata-v0.5.0-arm64.apk) |
+| **Linux Desktop** (Universal) | `.AppImage` | [Download Sonata_0.5.0_amd64.AppImage](https://github.com/AbdullahAl-Hakim/Sonata/releases/download/v0.5.0/Sonata_0.5.0_amd64.AppImage) |
+| **Linux Desktop** (Debian / Ubuntu) | `.deb` | [Download Sonata_0.5.0_amd64.deb](https://github.com/AbdullahAl-Hakim/Sonata/releases/download/v0.5.0/Sonata_0.5.0_amd64.deb) |
+| **Windows Desktop** (Installer) | `.exe` | [Download Sonata_0.5.0_x64-setup.exe](https://github.com/AbdullahAl-Hakim/Sonata/releases/download/v0.5.0/Sonata_0.5.0_x64-setup.exe) |
+| **Windows Desktop** (MSI) | `.msi` | [Download Sonata_0.5.0_x64_en-US.msi](https://github.com/AbdullahAl-Hakim/Sonata/releases/download/v0.5.0/Sonata_0.5.0_x64_en-US.msi) |
 
 ---
 
