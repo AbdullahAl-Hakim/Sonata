@@ -8,6 +8,9 @@
   "scripts": {
     "dev:web": "npm --workspace=@music-app/web run dev",
     "build:web": "npm --workspace=@music-app/web run build",
+    "dev:desktop": "npm --workspace=@music-app/desktop run dev",
+    "build:desktop": "npm --workspace=@music-app/desktop run build",
+    "install:desktop": "bash scripts/install-desktop-linux.sh",
     "dev:mobile": "npm --workspace=@music-app/mobile run start",
     "typecheck": "npm --workspace=@music-app/shared run typecheck && npm --workspace=@music-app/web run typecheck",
     "release:apk": "bash scripts/release-apk.sh"
