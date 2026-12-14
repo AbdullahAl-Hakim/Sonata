@@ -346,8 +346,12 @@ export function ConnectModal({
                 {devices.map((dev) => {
                   const isActive = dev.deviceId === activePlayerId;
                   return (
-                    <View
+                    <TouchableOpacity
                       key={dev.deviceId}
+                      activeOpacity={0.75}
+                      onPress={() => {
+                        if (!isActive) onHandoffTo(dev.deviceId);
+                      }}
                       style={[
                         styles.deviceRow,
                         isActive && { borderColor: theme.accent },
@@ -367,10 +371,19 @@ export function ConnectModal({
                           {dev.name} {dev.deviceId === deviceId ? '(HP ini)' : ''}
                         </Text>
                         <Text style={styles.deviceSub}>
-                          {isActive ? 'Perangkat Pemutar Aktif' : 'Terhubung'}
+                          {isActive
+                            ? 'Perangkat Pemutar Aktif'
+                            : 'Ketuk untuk putar suara di sini'}
                         </Text>
                       </View>
-                    </View>
+                      {isActive ? (
+                        <Ionicons
+                          name="checkmark-circle"
+                          size={18}
+                          color={theme.accent}
+                        />
+                      ) : null}
+                    </TouchableOpacity>
                   );
                 })}
               </View>

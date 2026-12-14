@@ -193,7 +193,7 @@ export default function App() {
   const [connectOpen, setConnectOpen] = useState(false);
   const [connectPairing, setConnectPairing] =
     useState<ConnectPairingInfo | null>(null);
-  const [mobileDeviceId, setMobileDeviceId] = useState<string>('mobile-sonata');
+  const [mobileDeviceId, setMobileDeviceId] = useState<string>('');
   const [connectOnline, setConnectOnline] = useState(false);
   const [connectDevices, setConnectDevices] = useState<DeviceInfo[]>([]);
   const [activePlayerId, setActivePlayerId] = useState<string | null>(null);
@@ -2985,72 +2985,6 @@ export default function App() {
                 theme={theme}
               />
 
-              {isRemoteDesktopActive && remoteDesktop ? (
-                <View style={styles.remoteVolRow}>
-                  <TouchableOpacity
-                    style={styles.remoteVolBtn}
-                    onPress={() => {
-                      const next = Math.max(
-                        0,
-                        Number(((remotePlayback?.volume ?? 0.8) - 0.1).toFixed(2)),
-                      );
-                      sendConnectMsg({
-                        type: 'command',
-                        fromDeviceId: mobileDeviceId,
-                        targetDeviceId: remoteDesktop.deviceId,
-                        command: { type: 'setVolume', volume: next },
-                      });
-                    }}
-                  >
-                    <Ionicons
-                      name="volume-low-outline"
-                      size={18}
-                      color={theme.textSecondary}
-                    />
-                  </TouchableOpacity>
-                  <View style={styles.remoteVolTrack}>
-                    <View
-                      style={[
-                        styles.remoteVolFill,
-                        {
-                          width: `${Math.round(
-                            Math.max(0, Math.min(1, remotePlayback?.volume ?? 0.8)) *
-                              100,
-                          )}%`,
-                        },
-                      ]}
-                    />
-                  </View>
-                  <TouchableOpacity
-                    style={styles.remoteVolBtn}
-                    onPress={() => {
-                      const next = Math.min(
-                        1,
-                        Number(((remotePlayback?.volume ?? 0.8) + 0.1).toFixed(2)),
-                      );
-                      sendConnectMsg({
-                        type: 'command',
-                        fromDeviceId: mobileDeviceId,
-                        targetDeviceId: remoteDesktop.deviceId,
-                        command: { type: 'setVolume', volume: next },
-                      });
-                    }}
-                  >
-                    <Ionicons
-                      name="volume-high-outline"
-                      size={18}
-                      color={theme.textSecondary}
-                    />
-                  </TouchableOpacity>
-                  <Text style={styles.remoteVolPct}>
-                    {Math.round(
-                      Math.max(0, Math.min(1, remotePlayback?.volume ?? 0.8)) * 100,
-                    )}
-                    %
-                  </Text>
-                </View>
-              ) : null}
-
               {/* Primary Playback Controls: Shuffle/Smart Shuffle, Prev, Play/Pause, Next, Repeat */}
               <View style={styles.nowControls}>
                 <TouchableOpacity
@@ -3479,71 +3413,86 @@ export default function App() {
         }}
         onHandoffTo={(targetDeviceId) => {
           if (targetDeviceId === mobileDeviceId) {
-            // Pull playback from Desktop -> Mobile
+            // Switch output to Mobile (always update active player even if Desktop has no track)
+            const desktopDev = connectDevices.find(
+              (d) => d.platform === 'desktop',
+            );
+            if (desktopDev) {
+              sendConnectMsg({
+                type: 'command',
+                fromDeviceId: mobileDeviceId,
+                targetDeviceId: desktopDev.deviceId,
+                command: { type: 'pause' },
+              });
+            }
+            setRemoteNotificationHandlers(null);
+            wasRemoteNotifRef.current = false;
+            lastRemoteNotifKeyRef.current = '';
+            setActivePlayerId(mobileDeviceId);
+            sendConnectMsg({
+              type: 'set_active_player',
+              deviceId: mobileDeviceId,
+            });
+
             if (
               remotePlayback &&
               remotePlayback.queue.length > 0 &&
               remotePlayback.currentIndex >= 0
             ) {
-              const desktopDev = connectDevices.find(
-                (d) => d.platform === 'desktop',
-              );
-              if (desktopDev) {
-                sendConnectMsg({
-                  type: 'command',
-                  fromDeviceId: mobileDeviceId,
-                  targetDeviceId: desktopDev.deviceId,
-                  command: { type: 'pause' },
-                });
-              }
-              sendConnectMsg({
-                type: 'set_active_player',
-                deviceId: mobileDeviceId,
-              });
               const idx = Math.min(
                 remotePlayback.currentIndex,
                 remotePlayback.queue.length - 1,
               );
-              musicController
-                .playFromList(remotePlayback.queue, idx)
-                .then(() => {
-                  if (remotePlayback.positionSec > 1) {
-                    musicController
-                      .seekTo(remotePlayback.positionSec)
-                      .catch(() => {});
-                  }
-                })
-                .catch(() => {});
-              showToast('Pemutaran dipindahkan ke HP');
+              TrackPlayer.setVolume(1)
+                .catch(() => {})
+                .finally(() => {
+                  musicController
+                    .playFromList(remotePlayback.queue, idx)
+                    .then(() => {
+                      TrackPlayer.setVolume(1).catch(() => {});
+                      if (remotePlayback.positionSec > 1) {
+                        musicController
+                          .seekTo(remotePlayback.positionSec)
+                          .catch(() => {});
+                      }
+                    })
+                    .catch(() => {});
+                });
+            } else {
+              TrackPlayer.setVolume(1).catch(() => {});
             }
+            showToast('Suara dipindahkan ke HP');
           } else {
-            // Push playback from Mobile -> Desktop
-            const snap: PlaybackSnapshot = {
-              queue: playerSnap.queue.slice(0, 80),
-              currentIndex: playerSnap.currentIndex,
-              positionSec,
-              durationSec,
-              isPlaying: true,
-              volume: 0.85,
-              shuffleMode: playerSnap.shuffleMode,
-              repeatMode: playerSnap.repeatMode,
-              queueContext: 'Sonata Android',
-              updatedAt: Date.now(),
-            };
+            // Switch output to Desktop
             if (isPlaying) {
               musicController.togglePlay().catch(() => {});
             }
+            setActivePlayerId(targetDeviceId);
             sendConnectMsg({
               type: 'set_active_player',
               deviceId: targetDeviceId,
             });
-            sendConnectMsg({
-              type: 'command',
-              fromDeviceId: mobileDeviceId,
-              targetDeviceId,
-              command: { type: 'handoff', targetDeviceId, snapshot: snap },
-            });
-            showToast('Pemutaran dipindahkan ke Laptop');
+            if (playerSnap.queue.length > 0 && playerSnap.currentIndex >= 0) {
+              const snap: PlaybackSnapshot = {
+                queue: playerSnap.queue.slice(0, 80),
+                currentIndex: playerSnap.currentIndex,
+                positionSec,
+                durationSec,
+                isPlaying: true,
+                volume: remotePlayback?.volume ?? 0.85,
+                shuffleMode: playerSnap.shuffleMode,
+                repeatMode: playerSnap.repeatMode,
+                queueContext: 'Sonata Android',
+                updatedAt: Date.now(),
+              };
+              sendConnectMsg({
+                type: 'command',
+                fromDeviceId: mobileDeviceId,
+                targetDeviceId,
+                command: { type: 'handoff', targetDeviceId, snapshot: snap },
+              });
+            }
+            showToast('Suara dipindahkan ke Laptop');
           }
         }}
         onSyncNow={() => {
