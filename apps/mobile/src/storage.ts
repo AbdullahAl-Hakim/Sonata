@@ -1,5 +1,5 @@
 import AsyncStorage from '@react-native-async-storage/async-storage';
-import type { Track } from '@music-app/shared';
+import type { ConnectPairingInfo, Track } from '@music-app/shared';
 import type {
   DownloadedTrack,
   RepeatMode,
@@ -20,6 +20,8 @@ export const STORAGE_KEYS = {
   THEME: 'sonata_mobile_theme_v1',
   TEXT_MODE: 'sonata_mobile_text_mode_v1',
   LAST_PLAYBACK: 'sonata_mobile_last_playback_v1',
+  CONNECT_PAIRING: 'sonata_connect_pairing_v1',
+  CONNECT_DEVICE_ID: 'sonata_connect_device_id_v1',
 };
 
 export interface PlayStat {
@@ -170,4 +172,29 @@ export async function persistLastPlayback(
     STORAGE_KEYS.LAST_PLAYBACK,
     JSON.stringify(state),
   );
+}
+
+export async function loadConnectPairing(): Promise<ConnectPairingInfo | null> {
+  const raw = await AsyncStorage.getItem(STORAGE_KEYS.CONNECT_PAIRING);
+  return safeParse<ConnectPairingInfo | null>(raw, null);
+}
+
+export async function persistConnectPairing(
+  info: ConnectPairingInfo | null,
+): Promise<void> {
+  if (!info) {
+    await AsyncStorage.removeItem(STORAGE_KEYS.CONNECT_PAIRING);
+    return;
+  }
+  await AsyncStorage.setItem(STORAGE_KEYS.CONNECT_PAIRING, JSON.stringify(info));
+}
+
+export async function getOrCreateMobileDeviceId(): Promise<string> {
+  const existing = await AsyncStorage.getItem(STORAGE_KEYS.CONNECT_DEVICE_ID);
+  if (existing) return existing;
+  const created = `mobile-${Date.now().toString(36)}-${Math.random()
+    .toString(36)
+    .slice(2, 7)}`;
+  await AsyncStorage.setItem(STORAGE_KEYS.CONNECT_DEVICE_ID, created);
+  return created;
 }

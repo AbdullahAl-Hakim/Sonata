@@ -21,17 +21,34 @@ import {
 } from 'react-native';
 import { StatusBar } from 'expo-status-bar';
 import { Ionicons } from '@expo/vector-icons';
-import { State, usePlaybackState, useProgress } from 'react-native-track-player';
+import TrackPlayer, {
+  RepeatMode as TPRepeatMode,
+  State,
+  usePlaybackState,
+  useProgress,
+} from 'react-native-track-player';
 import * as FileSystem from 'expo-file-system';
+import { setRemoteNotificationHandlers } from './src/playbackService';
 import {
+  buildConnectWsUrl,
+  mergeLibraryState,
   type AlbumDetail,
   type AlbumSummary,
+  type ConnectMessage,
+  type ConnectPairingInfo,
+  type DeviceInfo,
+  type PlaybackSnapshot,
+  type RemoteCommand,
+  type SyncedLibraryState,
   type Track,
 } from '@music-app/shared';
 import { musicController, type DownloadedTrack } from './src/musicController';
 import type { ArtistDetail, ArtistSummary } from './src/innertube';
 import {
+  getOrCreateMobileDeviceId,
+  loadConnectPairing,
   loadPersistedAppData,
+  persistConnectPairing,
   persistDownloads,
   persistLiked,
   persistPlaylists,
@@ -56,6 +73,7 @@ import { PlaylistModal } from './src/components/PlaylistModal';
 import { SettingsModal } from './src/components/SettingsModal';
 import { AiAssistantModal } from './src/components/AiAssistantModal';
 import { OfflinePlaylistModal } from './src/components/OfflinePlaylistModal';
+import { ConnectModal } from './src/components/ConnectModal';
 
 const ANDROID_TOP_INSET =
   Platform.OS === 'android' ? (RNStatusBar.currentHeight ?? 32) : 0;
@@ -170,21 +188,351 @@ export default function App() {
   const [lyricsLoading, setLyricsLoading] = useState(false);
   const [, setSleepTick] = useState(0);
 
-  const currentTrack = playerSnap.currentTrack;
-  const playingOffline = playerSnap.playingOffline;
-  const isPlaying = playbackState.state === State.Playing;
-  const buffering =
-    playerSnap.buffering ||
-    playbackState.state === State.Buffering ||
-    playbackState.state === State.Loading;
-  const positionSec = Math.floor(
-    playerSnap.restoredPendingLoad
-      ? playerSnap.restoredPositionSec
-      : progress.position || 0,
+  // Sonata Connect (Remote Control + Sync 1 Akun)
+  const [connectOpen, setConnectOpen] = useState(false);
+  const [connectPairing, setConnectPairing] =
+    useState<ConnectPairingInfo | null>(null);
+  const [mobileDeviceId, setMobileDeviceId] = useState<string>('mobile-sonata');
+  const [connectOnline, setConnectOnline] = useState(false);
+  const [connectDevices, setConnectDevices] = useState<DeviceInfo[]>([]);
+  const [activePlayerId, setActivePlayerId] = useState<string | null>(null);
+  const [remotePlayback, setRemotePlayback] =
+    useState<PlaybackSnapshot | null>(null);
+  const [lastSyncedAt, setLastSyncedAt] = useState<number | null>(null);
+  const connectWsRef = useRef<WebSocket | null>(null);
+  const applyingSyncRef = useRef<boolean>(false);
+  const mobileLibRef = useRef<{
+    likedTracks: Track[];
+    playlists: CustomPlaylist[];
+    savedArtists: ArtistSummary[];
+    recentlyPlayed: Track[];
+    playStats: Record<string, PlayStat>;
+  }>({
+    likedTracks: [],
+    playlists: [],
+    savedArtists: [],
+    recentlyPlayed: [],
+    playStats: {},
+  });
+
+  mobileLibRef.current = {
+    likedTracks,
+    playlists,
+    savedArtists,
+    recentlyPlayed,
+    playStats,
+  };
+
+  useEffect(() => {
+    Promise.all([loadConnectPairing(), getOrCreateMobileDeviceId()])
+      .then(([pair, id]) => {
+        setConnectPairing(pair);
+        setMobileDeviceId(id);
+      })
+      .catch(() => {});
+  }, []);
+
+  function sendConnectMsg(msg: ConnectMessage) {
+    const ws = connectWsRef.current;
+    if (ws && ws.readyState === WebSocket.OPEN) {
+      ws.send(JSON.stringify(msg));
+    }
+  }
+
+  function buildMobileLibrary(): SyncedLibraryState {
+    const st = mobileLibRef.current;
+    return {
+      likedTracks: st.likedTracks,
+      playlists: st.playlists,
+      savedAlbums: [],
+      savedArtists: st.savedArtists,
+      recentTracks: st.recentlyPlayed,
+      playStats: st.playStats,
+      updatedAt: Date.now(),
+    };
+  }
+
+  // Auto-reconnect WebSocket to Desktop Sonata Connect Hub
+  useEffect(() => {
+    if (!connectPairing || !mobileDeviceId) {
+      setConnectOnline(false);
+      setConnectDevices([]);
+      return;
+    }
+    let disposed = false;
+    let reconnectTimer: ReturnType<typeof setTimeout> | null = null;
+
+    const openWs = () => {
+      if (disposed) return;
+      const wsUrl = buildConnectWsUrl(connectPairing, {
+        deviceId: mobileDeviceId,
+        name: 'Sonata Android',
+        platform: 'mobile',
+      });
+      const ws = new WebSocket(wsUrl);
+      connectWsRef.current = ws;
+
+      ws.onopen = () => {
+        if (disposed) return;
+        setConnectOnline(true);
+        ws.send(
+          JSON.stringify({
+            type: 'library_sync',
+            fromDeviceId: mobileDeviceId,
+            library: buildMobileLibrary(),
+            replyExpected: true,
+          } satisfies ConnectMessage),
+        );
+      };
+
+      ws.onmessage = (evt) => {
+        try {
+          const msg = JSON.parse(String(evt.data)) as ConnectMessage;
+          if (msg.type === 'devices') {
+            setConnectDevices(msg.devices);
+            setActivePlayerId(msg.activePlayerId);
+          } else if (msg.type === 'playback_state') {
+            setRemotePlayback(msg.snapshot);
+          } else if (msg.type === 'library_sync') {
+            const merged = mergeLibraryState(buildMobileLibrary(), msg.library);
+            applyingSyncRef.current = true;
+            setLikedTracks(merged.likedTracks);
+            setPlaylists(merged.playlists);
+            setSavedArtists(merged.savedArtists);
+            setRecentlyPlayed(merged.recentTracks);
+            setPlayStats(merged.playStats);
+            persistLiked(merged.likedTracks).catch(() => {});
+            persistPlaylists(merged.playlists).catch(() => {});
+            persistSavedArtists(merged.savedArtists).catch(() => {});
+            persistRecentlyPlayed(merged.recentTracks).catch(() => {});
+            persistPlayStats(merged.playStats).catch(() => {});
+            setLastSyncedAt(Date.now());
+            setTimeout(() => {
+              applyingSyncRef.current = false;
+            }, 400);
+            if (msg.replyExpected) {
+              ws.send(
+                JSON.stringify({
+                  type: 'library_sync',
+                  fromDeviceId: mobileDeviceId,
+                  library: merged,
+                  replyExpected: false,
+                } satisfies ConnectMessage),
+              );
+            }
+          } else if (msg.type === 'command') {
+            const cmd = msg.command;
+            if (cmd.type === 'handoff') {
+              const snap = cmd.snapshot;
+              if (snap.queue.length > 0 && snap.currentIndex >= 0) {
+                const idx = Math.min(snap.currentIndex, snap.queue.length - 1);
+                musicController
+                  .playFromList(snap.queue, idx)
+                  .then(() => {
+                    if (snap.positionSec > 1) {
+                      musicController.seekTo(snap.positionSec).catch(() => {});
+                    }
+                  })
+                  .catch(() => {});
+                showToast('Melanjutkan pemutaran dari Laptop');
+              }
+            } else if (cmd.type === 'toggle') {
+              musicController.togglePlay().catch(() => {});
+            } else if (cmd.type === 'next') {
+              musicController.playNext().catch(() => {});
+            } else if (cmd.type === 'prev') {
+              musicController.playPrev().catch(() => {});
+            }
+          }
+        } catch {
+          // ignore
+        }
+      };
+
+      ws.onclose = () => {
+        if (!disposed) {
+          setConnectOnline(false);
+          reconnectTimer = setTimeout(openWs, 4000);
+        }
+      };
+      ws.onerror = () => {
+        ws.close();
+      };
+    };
+
+    openWs();
+
+    return () => {
+      disposed = true;
+      if (reconnectTimer) clearTimeout(reconnectTimer);
+      connectWsRef.current?.close();
+    };
+  }, [connectPairing, mobileDeviceId]);
+
+  // Auto-sync library to Laptop when mobile library changes while connected
+  useEffect(() => {
+    if (!connectOnline || applyingSyncRef.current) return;
+    const t = setTimeout(() => {
+      sendConnectMsg({
+        type: 'library_sync',
+        fromDeviceId: mobileDeviceId,
+        library: buildMobileLibrary(),
+        replyExpected: false,
+      });
+    }, 600);
+    return () => clearTimeout(t);
+  }, [likedTracks, playlists, savedArtists, connectOnline]);
+
+  const remoteDesktop =
+    connectDevices.find((d) => d.platform === 'desktop') ?? null;
+  const isRemoteDesktopActive = Boolean(
+    connectOnline &&
+      remoteDesktop &&
+      activePlayerId &&
+      activePlayerId !== mobileDeviceId,
   );
-  const durationSec = Math.floor(
-    progress.duration || currentTrack?.durationSeconds || 0,
-  );
+  const remoteTrack =
+    remotePlayback && remotePlayback.currentIndex >= 0
+      ? remotePlayback.queue[remotePlayback.currentIndex] ?? null
+      : null;
+
+  // Keep Android media notification synced when remoting Sonata Desktop
+  const lastRemoteNotifKeyRef = useRef<string>('');
+  const wasRemoteNotifRef = useRef<boolean>(false);
+
+  useEffect(() => {
+    if (!isRemoteDesktopActive || !remoteDesktop) {
+      setRemoteNotificationHandlers(null);
+      if (wasRemoteNotifRef.current) {
+        wasRemoteNotifRef.current = false;
+        lastRemoteNotifKeyRef.current = '';
+        TrackPlayer.setVolume(1).catch(() => {});
+        TrackPlayer.setRepeatMode(TPRepeatMode.Off).catch(() => {});
+        TrackPlayer.reset().catch(() => {});
+      }
+      return;
+    }
+
+    setRemoteNotificationHandlers({
+      onPlay: () =>
+        sendConnectMsg({
+          type: 'command',
+          fromDeviceId: mobileDeviceId,
+          targetDeviceId: remoteDesktop.deviceId,
+          command: { type: 'play' },
+        }),
+      onPause: () =>
+        sendConnectMsg({
+          type: 'command',
+          fromDeviceId: mobileDeviceId,
+          targetDeviceId: remoteDesktop.deviceId,
+          command: { type: 'pause' },
+        }),
+      onNext: () =>
+        sendConnectMsg({
+          type: 'command',
+          fromDeviceId: mobileDeviceId,
+          targetDeviceId: remoteDesktop.deviceId,
+          command: { type: 'next' },
+        }),
+      onPrev: () =>
+        sendConnectMsg({
+          type: 'command',
+          fromDeviceId: mobileDeviceId,
+          targetDeviceId: remoteDesktop.deviceId,
+          command: { type: 'prev' },
+        }),
+      onSeek: (pos: number) => {
+        TrackPlayer.seekTo(pos).catch(() => {});
+        sendConnectMsg({
+          type: 'command',
+          fromDeviceId: mobileDeviceId,
+          targetDeviceId: remoteDesktop.deviceId,
+          command: { type: 'seek', positionSec: pos },
+        });
+      },
+    });
+
+    if (!remoteTrack || !connectPairing) return;
+    const remoteDur = Math.floor(
+      remotePlayback?.durationSec || remoteTrack.durationSeconds || 0,
+    );
+    if (remoteDur <= 0) return;
+    wasRemoteNotifRef.current = true;
+    const remotePos = Math.max(0, Math.min(Math.floor(remotePlayback?.positionSec ?? 0), remoteDur));
+    const notifKey = `${remoteTrack.videoId}::${remoteTrack.title}::${remoteDur}`;
+    const shouldPlay = Boolean(remotePlayback?.isPlaying);
+    const silentUrl = `http://${connectPairing.host}:${connectPairing.port}/api/connect/silent?duration=${remoteDur}&token=${encodeURIComponent(connectPairing.token)}`;
+
+    (async () => {
+      try {
+        await musicController.ensureSetup();
+        if (lastRemoteNotifKeyRef.current !== notifKey) {
+          lastRemoteNotifKeyRef.current = notifKey;
+          await TrackPlayer.reset();
+          await TrackPlayer.setVolume(0);
+          await TrackPlayer.add({
+            id: `remote_${remoteTrack.videoId}_${remoteDur}`,
+            url: silentUrl,
+            title: `${remoteTrack.title}`,
+            artist: `${remoteTrack.artists.join(', ') || 'Unknown Artist'} • ${remoteDesktop.name}`,
+            artwork: remoteTrack.thumbnail || undefined,
+            duration: remoteDur,
+          });
+          await TrackPlayer.setRepeatMode(TPRepeatMode.Off);
+          if (remotePos > 0) {
+            await TrackPlayer.seekTo(remotePos);
+          }
+        } else {
+          const cur = await TrackPlayer.getProgress().catch(() => null);
+          if (cur && Math.abs(cur.position - remotePos) > 3) {
+            await TrackPlayer.seekTo(remotePos);
+          }
+        }
+        if (shouldPlay) {
+          await TrackPlayer.play();
+        } else {
+          await TrackPlayer.pause();
+        }
+      } catch {
+        // ignore TrackPlayer notification errors
+      }
+    })();
+  }, [
+    isRemoteDesktopActive,
+    connectPairing?.host,
+    connectPairing?.port,
+    connectPairing?.token,
+    remoteDesktop?.deviceId,
+    remoteTrack?.videoId,
+    remotePlayback?.isPlaying,
+    Math.floor(remotePlayback?.durationSec ?? 0),
+    Math.floor((remotePlayback?.positionSec ?? 0) / 3),
+  ]);
+
+  const currentTrack =
+    isRemoteDesktopActive && remoteTrack ? remoteTrack : playerSnap.currentTrack;
+  const playingOffline = isRemoteDesktopActive ? false : playerSnap.playingOffline;
+  const isPlaying = isRemoteDesktopActive
+    ? Boolean(remotePlayback?.isPlaying)
+    : playbackState.state === State.Playing;
+  const buffering = isRemoteDesktopActive
+    ? false
+    : playerSnap.buffering ||
+      playbackState.state === State.Buffering ||
+      playbackState.state === State.Loading;
+  const positionSec = isRemoteDesktopActive
+    ? Math.floor(remotePlayback?.positionSec ?? 0)
+    : Math.floor(
+        playerSnap.restoredPendingLoad
+          ? playerSnap.restoredPositionSec
+          : progress.position || 0,
+      );
+  const durationSec = isRemoteDesktopActive
+    ? Math.floor(
+        remotePlayback?.durationSec || remoteTrack?.durationSeconds || 0,
+      )
+    : Math.floor(progress.duration || playerSnap.currentTrack?.durationSeconds || 0);
   const displayError = error || playerSnap.error;
 
   const activePlaylist = useMemo(
@@ -840,18 +1188,69 @@ export default function App() {
     options?: { shuffleNow?: boolean },
   ) {
     setError(null);
+    if (isRemoteDesktopActive && remoteDesktop) {
+      let targetList = list;
+      let targetIdx = index;
+      if (options?.shuffleNow && list.length > 1) {
+        targetList = [...list];
+        for (let i = targetList.length - 1; i > 0; i--) {
+          const j = Math.floor(Math.random() * (i + 1));
+          [targetList[i], targetList[j]] = [targetList[j], targetList[i]];
+        }
+        targetIdx = 0;
+      }
+      sendConnectMsg({
+        type: 'command',
+        fromDeviceId: mobileDeviceId,
+        targetDeviceId: remoteDesktop.deviceId,
+        command: {
+          type: 'playList',
+          tracks: targetList.slice(0, 80),
+          index: targetIdx,
+          contextName: 'Sonata Android',
+        },
+      });
+      return;
+    }
     await musicController.playFromList(list, index, options);
   }
 
   async function togglePlay() {
+    if (isRemoteDesktopActive && remoteDesktop) {
+      sendConnectMsg({
+        type: 'command',
+        fromDeviceId: mobileDeviceId,
+        targetDeviceId: remoteDesktop.deviceId,
+        command: { type: 'toggle' },
+      });
+      return;
+    }
     await musicController.togglePlay();
   }
 
   async function playNext() {
+    if (isRemoteDesktopActive && remoteDesktop) {
+      sendConnectMsg({
+        type: 'command',
+        fromDeviceId: mobileDeviceId,
+        targetDeviceId: remoteDesktop.deviceId,
+        command: { type: 'next' },
+      });
+      return;
+    }
     await musicController.playNext();
   }
 
   async function playPrev() {
+    if (isRemoteDesktopActive && remoteDesktop) {
+      sendConnectMsg({
+        type: 'command',
+        fromDeviceId: mobileDeviceId,
+        targetDeviceId: remoteDesktop.deviceId,
+        command: { type: 'prev' },
+      });
+      return;
+    }
     await musicController.playPrev();
   }
 
@@ -1187,13 +1586,25 @@ export default function App() {
       {/* Top Header */}
       <View style={styles.header}>
         <View style={styles.brandRow}>
-          <View style={styles.brandBadge}>
-            <Ionicons name="disc" size={18} color={theme.accent} />
-          </View>
+          <Image
+            source={require('./assets/sonata-logo-nobg.png')}
+            style={styles.brandLogo}
+            resizeMode="contain"
+          />
           <Text style={styles.brand}>Sonata</Text>
         </View>
 
         <View style={styles.headerActions}>
+          <TouchableOpacity
+            style={styles.headerIconBtn}
+            onPress={() => setConnectOpen(true)}
+          >
+            <Ionicons
+              name={isRemoteDesktopActive ? 'laptop-outline' : 'wifi'}
+              size={19}
+              color={connectOnline ? '#10b981' : theme.textSecondary}
+            />
+          </TouchableOpacity>
           <TouchableOpacity
             style={styles.headerIconBtn}
             onPress={() => setAiModalOpen(true)}
@@ -2231,6 +2642,17 @@ export default function App() {
                 {playingOffline ? ' • Offline' : ''}
               </Text>
             </View>
+            {isRemoteDesktopActive ? (
+              <TouchableOpacity
+                style={styles.miniNextBtn}
+                onPress={(e) => {
+                  e.stopPropagation();
+                  setConnectOpen(true);
+                }}
+              >
+                <Ionicons name="laptop-outline" size={19} color="#10b981" />
+              </TouchableOpacity>
+            ) : null}
             <TouchableOpacity
               style={styles.miniPlayBtn}
               onPress={(e) => {
@@ -2343,7 +2765,11 @@ export default function App() {
                 <Ionicons name="chevron-down" size={24} color={theme.text} />
               </TouchableOpacity>
               <Text style={styles.modalHeaderTitle}>
-                {playingOffline ? 'Memutar Offline' : 'Sedang Diputar'}
+                {isRemoteDesktopActive && remoteDesktop
+                  ? `Remote • ${remoteDesktop.name}`
+                  : playingOffline
+                    ? 'Memutar Offline'
+                    : 'Sedang Diputar'}
               </Text>
               <TouchableOpacity
                 style={styles.modalIconBtn}
@@ -2523,7 +2949,18 @@ export default function App() {
               <SeekBar
                 positionSec={positionSec}
                 durationSec={durationSec}
-                onSeek={(sec) => musicController.seekTo(sec)}
+                onSeek={(sec) => {
+                  if (isRemoteDesktopActive && remoteDesktop) {
+                    sendConnectMsg({
+                      type: 'command',
+                      fromDeviceId: mobileDeviceId,
+                      targetDeviceId: remoteDesktop.deviceId,
+                      command: { type: 'seek', positionSec: sec },
+                    });
+                    return;
+                  }
+                  musicController.seekTo(sec);
+                }}
                 theme={theme}
               />
 
@@ -2923,6 +3360,115 @@ export default function App() {
         }}
         onAddTracksToQueue={addTracksToQueue}
       />
+
+      <ConnectModal
+        visible={connectOpen}
+        theme={theme}
+        pairing={connectPairing}
+        connected={connectOnline}
+        deviceId={mobileDeviceId}
+        devices={connectDevices}
+        activePlayerId={activePlayerId}
+        remotePlayback={remotePlayback}
+        lastSyncedAt={lastSyncedAt}
+        onClose={() => setConnectOpen(false)}
+        onSavePairing={(info) => {
+          setConnectPairing(info);
+          persistConnectPairing(info).catch(() => {});
+          showToast('Menyambungkan ke Sonata Desktop...');
+        }}
+        onClearPairing={() => {
+          setConnectPairing(null);
+          persistConnectPairing(null).catch(() => {});
+          showToast('Pairing diputuskan');
+        }}
+        onSendCommand={(cmd: RemoteCommand, targetDeviceId?: string) => {
+          sendConnectMsg({
+            type: 'command',
+            fromDeviceId: mobileDeviceId,
+            targetDeviceId,
+            command: cmd,
+          });
+        }}
+        onHandoffTo={(targetDeviceId) => {
+          if (targetDeviceId === mobileDeviceId) {
+            // Pull playback from Desktop -> Mobile
+            if (
+              remotePlayback &&
+              remotePlayback.queue.length > 0 &&
+              remotePlayback.currentIndex >= 0
+            ) {
+              const desktopDev = connectDevices.find(
+                (d) => d.platform === 'desktop',
+              );
+              if (desktopDev) {
+                sendConnectMsg({
+                  type: 'command',
+                  fromDeviceId: mobileDeviceId,
+                  targetDeviceId: desktopDev.deviceId,
+                  command: { type: 'pause' },
+                });
+              }
+              sendConnectMsg({
+                type: 'set_active_player',
+                deviceId: mobileDeviceId,
+              });
+              const idx = Math.min(
+                remotePlayback.currentIndex,
+                remotePlayback.queue.length - 1,
+              );
+              musicController
+                .playFromList(remotePlayback.queue, idx)
+                .then(() => {
+                  if (remotePlayback.positionSec > 1) {
+                    musicController
+                      .seekTo(remotePlayback.positionSec)
+                      .catch(() => {});
+                  }
+                })
+                .catch(() => {});
+              showToast('Pemutaran dipindahkan ke HP');
+            }
+          } else {
+            // Push playback from Mobile -> Desktop
+            const snap: PlaybackSnapshot = {
+              queue: playerSnap.queue.slice(0, 80),
+              currentIndex: playerSnap.currentIndex,
+              positionSec,
+              durationSec,
+              isPlaying: true,
+              volume: 0.85,
+              shuffleMode: playerSnap.shuffleMode,
+              repeatMode: playerSnap.repeatMode,
+              queueContext: 'Sonata Android',
+              updatedAt: Date.now(),
+            };
+            if (isPlaying) {
+              musicController.togglePlay().catch(() => {});
+            }
+            sendConnectMsg({
+              type: 'set_active_player',
+              deviceId: targetDeviceId,
+            });
+            sendConnectMsg({
+              type: 'command',
+              fromDeviceId: mobileDeviceId,
+              targetDeviceId,
+              command: { type: 'handoff', targetDeviceId, snapshot: snap },
+            });
+            showToast('Pemutaran dipindahkan ke Laptop');
+          }
+        }}
+        onSyncNow={() => {
+          sendConnectMsg({
+            type: 'library_sync',
+            fromDeviceId: mobileDeviceId,
+            library: buildMobileLibrary(),
+            replyExpected: true,
+          });
+          showToast('Menyinkronkan akun...');
+        }}
+      />
     </SafeAreaView>
   );
 }
@@ -2942,6 +3488,10 @@ function createStyles(t: SonataTheme) {
       borderBottomColor: t.border,
     },
     brandRow: { flexDirection: 'row', alignItems: 'center', gap: 10 },
+    brandLogo: {
+      width: 32,
+      height: 32,
+    },
     brandBadge: {
       width: 32,
       height: 32,
@@ -3313,6 +3863,20 @@ function createStyles(t: SonataTheme) {
       color: t.text,
       fontSize: 13,
       fontWeight: '600',
+    },
+    remoteBanner: {
+      flexDirection: 'row',
+      alignItems: 'center',
+      justifyContent: 'center',
+      gap: 6,
+      backgroundColor: '#10b981',
+      paddingVertical: 5,
+      paddingHorizontal: 12,
+    },
+    remoteBannerTxt: {
+      color: '#041208',
+      fontSize: 11.5,
+      fontWeight: '700',
     },
     miniPlayer: {
       backgroundColor: t.surface,
