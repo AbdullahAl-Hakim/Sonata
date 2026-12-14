@@ -64,3 +64,36 @@ export interface StreamInfo {
   mimeType: string;
   durationSeconds?: number | null;
 }
+
+export interface ArtistSummary {
+  browseId: string;
+  name: string;
+  subscribers?: string | null;
+  thumbnail: string;
+}
+
+export interface ArtistDetail {
+  browseId: string;
+  name: string;
+  subscribers?: string | null;
+  description?: string | null;
+  thumbnail: string;
+  topTracks: Track[];
+  albums: AlbumSummary[];
+}
+
+export interface ArtistSearchResponse {
+  query: string;
+  artists: ArtistSummary[];
+}
+
+export interface OfflineTrackEntry {
+  track: Track;
+  sizeBytes: number;
+  downloadedAt: number;
+  mimeType: string;
+}
+
+export interface OfflineListResponse {
+  tracks: OfflineTrackEntry[];
+}

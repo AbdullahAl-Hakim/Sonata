@@ -1,11 +1,16 @@
 import type {
   AlbumDetail,
   AlbumSearchResponse,
+  ArtistDetail,
+  ArtistSearchResponse,
   ChartsResponse,
   LyricsResponse,
+  OfflineListResponse,
+  OfflineTrackEntry,
   RecommendationsResponse,
   SearchResponse,
   StreamInfo,
+  Track,
 } from './types';
 
 export class MusicApiClient {
@@ -102,6 +107,68 @@ export class MusicApiClient {
    */
   getAudioUrl(videoId: string): string {
     return `${this.baseUrl}/api/audio/${encodeURIComponent(videoId)}`;
+  }
+
+  async searchArtists(
+    query: string,
+    limit = 8,
+    signal?: AbortSignal,
+  ): Promise<ArtistSearchResponse> {
+    const params = new URLSearchParams({
+      q: query,
+      limit: String(limit),
+    });
+    return this.getJson<ArtistSearchResponse>(
+      `/api/search/artists?${params.toString()}`,
+      signal,
+    );
+  }
+
+  async getArtist(browseId: string, signal?: AbortSignal): Promise<ArtistDetail> {
+    return this.getJson<ArtistDetail>(
+      `/api/artist/${encodeURIComponent(browseId)}`,
+      signal,
+    );
+  }
+
+  async getArtistByName(name: string, signal?: AbortSignal): Promise<ArtistDetail> {
+    const params = new URLSearchParams({ name });
+    return this.getJson<ArtistDetail>(
+      `/api/artist-by-name?${params.toString()}`,
+      signal,
+    );
+  }
+
+  async listOfflineTracks(signal?: AbortSignal): Promise<OfflineListResponse> {
+    return this.getJson<OfflineListResponse>('/api/offline', signal);
+  }
+
+  async downloadOfflineTrack(track: Track): Promise<OfflineTrackEntry> {
+    const res = await fetch(`${this.baseUrl}/api/offline/download`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(track),
+    });
+    if (!res.ok) {
+      const detail = await res.text().catch(() => res.statusText);
+      throw new Error(`Offline download error (${res.status}): ${detail}`);
+    }
+    return (await res.json()) as OfflineTrackEntry;
+  }
+
+  async deleteOfflineTrack(videoId: string): Promise<void> {
+    const res = await fetch(
+      `${this.baseUrl}/api/offline/${encodeURIComponent(videoId)}`,
+      { method: 'DELETE' },
+    );
+    if (!res.ok) {
+      const detail = await res.text().catch(() => res.statusText);
+      throw new Error(`Offline delete error (${res.status}): ${detail}`);
+    }
+  }
+
+  getOfflineAudioUrl(videoId: string): string {
+    return `${this.baseUrl}/api/offline/audio/${encodeURIComponent(videoId)}`;
   }
 }
 
