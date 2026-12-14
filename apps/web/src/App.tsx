@@ -3176,11 +3176,16 @@ export function App() {
                 }}
                 title="Sonata Connect (Remote HP & Sync 1 Akun)"
               >
-                {connectDevices.some((d) => d.platform === 'mobile') ? (
-                  <Smartphone size={16} />
-                ) : (
-                  <Wifi size={16} />
-                )}
+                {(() => {
+                  const hasMobile = connectDevices.some((d) => d.platform === 'mobile');
+                  if (!hasMobile) return <Wifi size={16} />;
+                  const activeDev = connectDevices.find((d) => d.deviceId === activePlayerId);
+                  return activeDev?.platform === 'mobile' ? (
+                    <Smartphone size={16} />
+                  ) : (
+                    <Laptop size={16} />
+                  );
+                })()}
               </button>
               {connectDevices.some((d) => d.platform === 'mobile') && (
                 <span className="connect-dot" />
