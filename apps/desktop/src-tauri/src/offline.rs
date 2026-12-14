@@ -8,6 +8,7 @@ use tokio::fs;
 use tokio::sync::RwLock;
 
 use crate::innertube::{InnerTubeClient, Track};
+use crate::server::download_parallel_chunks;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -113,25 +114,57 @@ impl OfflineManager {
             }
         }
 
-        let stream = client.resolve_audio_stream(&track.video_id).await?;
-        let resp = client
-            .http_client()
-            .get(&stream.audio_url)
-            .header("User-Agent", &stream.user_agent)
-            .send()
-            .await
-            .map_err(|e| format!("Gagal mengunduh audio: {e}"))?;
+        let path = self.audio_file_path(&track.video_id);
+        let safe = sanitize_id(&track.video_id);
 
-        if !resp.status().is_success() {
-            return Err(format!("Gagal mengunduh audio ({})", resp.status()));
+        // Instant copy if already cached in stream_cache from playback!
+        if let Some(parent) = self.base_dir.parent() {
+            let cached = parent.join("stream_cache").join(format!("{safe}.m4a"));
+            if cached.exists() {
+                if let Ok(meta) = fs::metadata(&cached).await {
+                    if meta.len() > 0 && fs::copy(&cached, &path).await.is_ok() {
+                        let entry = OfflineTrackEntry {
+                            track: track.clone(),
+                            size_bytes: meta.len(),
+                            downloaded_at: now_millis(),
+                            mime_type: "audio/mp4".to_string(),
+                        };
+                        {
+                            let mut map = self.index.write().await;
+                            map.insert(track.video_id.clone(), entry.clone());
+                        }
+                        self.save_index().await?;
+                        return Ok(entry);
+                    }
+                }
+            }
         }
 
-        let bytes = resp
-            .bytes()
-            .await
-            .map_err(|e| format!("Gagal membaca stream audio: {e}"))?;
+        let mut stream = client.resolve_audio_stream(&track.video_id).await?;
+        let mut downloaded = if let Some(len) = stream.content_length.filter(|&l| l > 0) {
+            download_parallel_chunks(client, &stream.audio_url, &stream.user_agent, len).await
+        } else {
+            Err("Ukuran audio tidak diketahui".to_string())
+        };
 
-        let path = self.audio_file_path(&track.video_id);
+        // Retry once with fresh stream URL on 403/410
+        if downloaded.is_err() {
+            client.invalidate_stream(&track.video_id).await;
+            if let Ok(fresh) = client.resolve_audio_stream(&track.video_id).await {
+                stream = fresh;
+                if let Some(len) = stream.content_length.filter(|&l| l > 0) {
+                    downloaded =
+                        download_parallel_chunks(client, &stream.audio_url, &stream.user_agent, len)
+                            .await;
+                }
+            }
+        }
+
+        let bytes = downloaded?;
+        if bytes.is_empty() {
+            return Err("File audio kosong dari YouTube".to_string());
+        }
+
         let tmp_path = path.with_extension("tmp");
         fs::write(&tmp_path, &bytes)
             .await

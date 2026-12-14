@@ -351,7 +351,7 @@ fn parse_total_from_content_range(cr: &str) -> Option<u64> {
     cr.split('/').nth(1)?.trim().parse::<u64>().ok()
 }
 
-async fn download_parallel_chunks(
+pub(crate) async fn download_parallel_chunks(
     client: &InnerTubeClient,
     url: &str,
     user_agent: &str,

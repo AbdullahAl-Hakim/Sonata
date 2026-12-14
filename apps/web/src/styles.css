@@ -1056,7 +1056,15 @@ textarea {
   gap: 2px;
 }
 
+.col-album {
+  min-width: 0;
+  overflow: hidden;
+}
+
 .album-link {
+  display: block;
+  width: 100%;
+  max-width: 100%;
   background: transparent;
   border: none;
   color: var(--text-secondary);
