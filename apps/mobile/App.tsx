@@ -28,6 +28,7 @@ import TrackPlayer, {
   useProgress,
 } from 'react-native-track-player';
 import * as FileSystem from 'expo-file-system';
+import { VolumeManager } from 'react-native-volume-manager';
 import { setRemoteNotificationHandlers } from './src/playbackService';
 import {
   buildConnectWsUrl,
@@ -509,6 +510,26 @@ export default function App() {
     Math.floor(remotePlayback?.durationSec ?? 0),
     Math.floor((remotePlayback?.positionSec ?? 0) / 3),
   ]);
+
+  // Control Laptop volume directly using phone hardware Volume Up / Down buttons!
+  useEffect(() => {
+    if (!isRemoteDesktopActive || !remoteDesktop) return;
+    let lastSent = -1;
+    const sub = VolumeManager.addVolumeListener((result) => {
+      const vol = Math.max(0, Math.min(1, Number(result?.volume ?? 0.5)));
+      if (Math.abs(vol - lastSent) < 0.01) return;
+      lastSent = vol;
+      sendConnectMsg({
+        type: 'command',
+        fromDeviceId: mobileDeviceId,
+        targetDeviceId: remoteDesktop.deviceId,
+        command: { type: 'setVolume', volume: vol },
+      });
+    });
+    return () => {
+      sub.remove();
+    };
+  }, [isRemoteDesktopActive, remoteDesktop?.deviceId, mobileDeviceId]);
 
   const currentTrack =
     isRemoteDesktopActive && remoteTrack ? remoteTrack : playerSnap.currentTrack;
@@ -2964,6 +2985,72 @@ export default function App() {
                 theme={theme}
               />
 
+              {isRemoteDesktopActive && remoteDesktop ? (
+                <View style={styles.remoteVolRow}>
+                  <TouchableOpacity
+                    style={styles.remoteVolBtn}
+                    onPress={() => {
+                      const next = Math.max(
+                        0,
+                        Number(((remotePlayback?.volume ?? 0.8) - 0.1).toFixed(2)),
+                      );
+                      sendConnectMsg({
+                        type: 'command',
+                        fromDeviceId: mobileDeviceId,
+                        targetDeviceId: remoteDesktop.deviceId,
+                        command: { type: 'setVolume', volume: next },
+                      });
+                    }}
+                  >
+                    <Ionicons
+                      name="volume-low-outline"
+                      size={18}
+                      color={theme.textSecondary}
+                    />
+                  </TouchableOpacity>
+                  <View style={styles.remoteVolTrack}>
+                    <View
+                      style={[
+                        styles.remoteVolFill,
+                        {
+                          width: `${Math.round(
+                            Math.max(0, Math.min(1, remotePlayback?.volume ?? 0.8)) *
+                              100,
+                          )}%`,
+                        },
+                      ]}
+                    />
+                  </View>
+                  <TouchableOpacity
+                    style={styles.remoteVolBtn}
+                    onPress={() => {
+                      const next = Math.min(
+                        1,
+                        Number(((remotePlayback?.volume ?? 0.8) + 0.1).toFixed(2)),
+                      );
+                      sendConnectMsg({
+                        type: 'command',
+                        fromDeviceId: mobileDeviceId,
+                        targetDeviceId: remoteDesktop.deviceId,
+                        command: { type: 'setVolume', volume: next },
+                      });
+                    }}
+                  >
+                    <Ionicons
+                      name="volume-high-outline"
+                      size={18}
+                      color={theme.textSecondary}
+                    />
+                  </TouchableOpacity>
+                  <Text style={styles.remoteVolPct}>
+                    {Math.round(
+                      Math.max(0, Math.min(1, remotePlayback?.volume ?? 0.8)) * 100,
+                    )}
+                    %
+                  </Text>
+                </View>
+              ) : null}
+
               {/* Primary Playback Controls: Shuffle/Smart Shuffle, Prev, Play/Pause, Next, Repeat */}
               <View style={styles.nowControls}>
                 <TouchableOpacity
@@ -3872,6 +3959,35 @@ function createStyles(t: SonataTheme) {
       backgroundColor: '#10b981',
       paddingVertical: 5,
       paddingHorizontal: 12,
+    },
+    remoteVolRow: {
+      flexDirection: 'row',
+      alignItems: 'center',
+      gap: 8,
+      marginTop: 6,
+      marginBottom: 4,
+    },
+    remoteVolBtn: {
+      padding: 4,
+    },
+    remoteVolTrack: {
+      flex: 1,
+      height: 5,
+      borderRadius: 3,
+      backgroundColor: t.surfaceAlt,
+      overflow: 'hidden',
+    },
+    remoteVolFill: {
+      height: '100%',
+      backgroundColor: t.accent,
+      borderRadius: 3,
+    },
+    remoteVolPct: {
+      color: t.textMuted,
+      fontSize: 11,
+      fontWeight: '600',
+      minWidth: 32,
+      textAlign: 'right',
     },
     remoteBannerTxt: {
       color: '#041208',
