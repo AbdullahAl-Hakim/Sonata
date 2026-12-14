@@ -1,17 +1,17 @@
-# Sonata — Personal Music Player (Android APK)
+# Sonata — Personal Music Player (Android & Desktop)
 
 > **Catatan Penggunaan Pribadi (Personal Use Only)**  
 > Aplikasi ini dibuat dan digunakan **khusus untuk keperluan pribadi**, bukan untuk distribusi publik maupun tujuan komersial. Seluruh hak cipta konten audio, lirik, dan metadata tetap dimiliki oleh masing-masing pemilik aslinya.
 
-**Sonata** adalah aplikasi pemutar musik pribadi untuk Android (`.apk`) yang dibangun menggunakan **Expo / React Native + TypeScript** dalam struktur monorepo bersama Web Player dan layanan API pendukung.
+**Sonata** adalah aplikasi pemutar musik pribadi lintas platform untuk **Android (`.apk`)** dan **Desktop Linux/Windows (Rust + Tauri v2)** yang berjalan **100% mandiri** tanpa server eksternal, lengkap dengan **Sonata Connect** untuk remote control & sinkronisasi 1 akun antar perangkat di jaringan Wi-Fi lokal.
 
 ---
 
-## Download APK (Android arm64)
+## Download Release (Android & Desktop)
 
 Unduh versi terbaru langsung dari halaman **GitHub Releases**:
 
-👉 **[Download Sonata Latest APK](https://github.com/AbdullahAl-Hakim/Sonata/releases/latest)**
+👉 **[Download Sonata Latest Release](https://github.com/AbdullahAl-Hakim/Sonata/releases/latest)**
 
 ---
 
@@ -21,17 +21,21 @@ Unduh versi terbaru langsung dari halaman **GitHub Releases**:
 | :---: | :---: | :---: |
 | <img src="docs/screenshots/home.jpg" alt="Sonata Beranda" width="240" /> | <img src="docs/screenshots/library.jpg" alt="Sonata Koleksi" width="240" /> | <img src="https://github.com/user-attachments/assets/945f4577-7868-42bc-92a2-cf9933a028ac" alt="Sonata Preview" width="240" /> |
 
-
 ---
 
 ## Fitur Utama
 
-- **Pemutaran Musik & Latar Belakang** — Mendukung pemutaran di background dengan kontrol notifikasi media (`react-native-track-player`), Mini Player dengan tombol Play/Pause & Next, layar Now Playing penuh, serta **simpan otomatis lagu & posisi terakhir** saat aplikasi ditutup.
-- **Pencarian Langsung (Live Search) & Eksplorasi** — Hasil lagu, album, dan artis muncul otomatis saat mengetik lengkap dengan riwayat pencarian, halaman detail album & artis, serta rekomendasi beranda dengan *pull-to-refresh*.
-- **Unduhan Offline** — Simpan lagu ke penyimpanan lokal HP agar dapat diputar kapan saja tanpa koneksi internet, lengkap dengan tombol Putar/Acak dan filter pencarian cepat.
-- **Koleksi & Playlist Pribadi** — Kelola Lagu Favorit, Artis Favorit, dan Playlist Pribadi (buat, ganti nama, hapus, unduh seluruh playlist, filter lagu, dan tombol Shuffle langsung).
+- **Sonata Desktop (Rust + Tauri v2 Standalone)** — Binary ringan (~7 MB) dengan backend Rust bawaan (YouTube Music InnerTube + Parallel 512 KB Range Cache Proxy), System Tray, Single Instance, Window State Persistence, dan dukungan widget media OS (Linux MPRIS / MediaSession).
+- **Sonata Connect (Remote Control + Handoff + Sync 1 Akun)** — Sambungkan HP dan Laptop di Wi-Fi yang sama lewat **Scan QR Code** sekali di awal (auto-reconnect otomatis seterusnya):
+  - Kontrol pemutaran Laptop langsung dari Mini Player, layar Now Playing, & notifikasi media Android.
+  - **Handoff Playback:** pindahkan pemutaran HP ↔ Laptop di detik yang sama.
+  - **Auto-Sync 1 Akun:** sinkronisasi dua arah otomatis untuk *Lagu Favorit*, *Playlist Pribadi*, *Artis Favorit*, *Album Tersimpan*, *Riwayat Putar*, dan *Play Stats*.
+- **Pemutaran Musik & Latar Belakang** — Mendukung pemutaran di background dengan kontrol notifikasi media (`react-native-track-player`), Mini Player, layar Now Playing penuh, serta **simpan otomatis lagu & posisi terakhir** saat aplikasi ditutup.
+- **Pencarian Langsung (Live Search) & Eksplorasi** — Hasil lagu, album, dan artis muncul otomatis saat mengetik lengkap dengan riwayat pencarian, halaman detail album & artis, serta rekomendasi beranda.
+- **Unduhan Offline (Android & Desktop)** — Simpan lagu ke penyimpanan lokal agar dapat diputar kapan saja tanpa koneksi internet, lengkap dengan tombol Putar/Acak, unduh seluruh playlist, dan filter pencarian cepat.
+- **Koleksi & Playlist Pribadi** — Kelola Lagu Favorit, Artis Favorit, Album Tersimpan, dan Playlist Pribadi (buat, ganti nama, hapus, unduh seluruh playlist, filter lagu, dan Shuffle langsung).
 - **Kontrol Pemutaran Lanjutan** — Mode Shuffle, Smart Shuffle, Auto-Radio, Repeat (`Off` / `Semua` / `1 Lagu`), tampilan Lirik, Antrean (*Queue*), dan Sleep Timer.
-- **Personalisasi & Sonata AI Lokal** — Pilihan tema warna, mode tampilan teks (Romaji / Indonesia / Asli), serta **Sonata AI Lokal** berbasis OCR on-device (Latin & Jepang) untuk membaca screenshot playlist + rekomendasi langsung dari YouTube Music tanpa API key.
+- **Personalisasi & Sonata AI** — 6 tema warna (termasuk *Paper Light*), mode tampilan teks (`Romaji` / `Indonesia` / `Asli`), serta **Sonata AI** (OCR on-device di Android & impor teks/mood playlist di Desktop).
 
 ---
 
@@ -39,12 +43,30 @@ Unduh versi terbaru langsung dari halaman **GitHub Releases**:
 
 ```text
 Sonata/
-├── apps/mobile/       # Aplikasi Android utama (Expo + React Native + TypeScript)
-├── apps/web/          # Web Player (Vite + React + TypeScript)
-├── docs/screenshots/  # Preview screenshot aplikasi Android
-├── packages/shared/   # Shared TypeScript types & API client
-├── scripts/           # Skrip otomatisasi release APK ke GitHub Releases
-└── services/api/      # Layanan backend opsional (FastAPI + ytmusicapi + yt-dlp)
+├── apps/desktop/        # Aplikasi Desktop native (Rust + Tauri v2 + WebSocket Connect Hub)
+├── apps/mobile/         # Aplikasi Android utama (Expo + React Native + TypeScript)
+├── apps/web/            # Frontend Web & UI Desktop (Vite + React + TypeScript)
+├── docs/screenshots/    # Preview screenshot aplikasi
+├── packages/shared/     # Shared TypeScript types, API client, & protokol Sonata Connect
+├── scripts/             # Skrip install Desktop Linux & release APK
+├── services/api/        # Layanan backend opsional untuk mode browser murni (FastAPI)
+└── .github/workflows/   # CI auto-build Android APK & Desktop (Linux/Windows)
+```
+
+---
+
+## Build & Install Desktop (Linux / Arch Linux)
+
+Pastikan Rust (`cargo`) dan dependency Tauri v2 sudah terpasang (di Arch Linux: `webkit2gtk-4.1`, `libayatana-appindicator`, `gst-plugins-base`, `gst-plugins-good`, `gst-plugins-bad`, `gst-libav`):
+
+```bash
+# Build & install langsung ke app launcher (~/.local/bin/sonata + .desktop)
+npm run install:desktop -- --rebuild
+```
+
+Mode development Desktop (hot-reload):
+```bash
+npm run dev:desktop
 ```
 
 ---
@@ -65,25 +87,5 @@ apps/mobile/android/app/build/outputs/apk/release/app-release.apk
 
 Untuk build sekaligus publish ke **GitHub Releases** via `gh`:
 ```bash
-npm run release:apk -- 0.4.1
-```
-
----
-
-## Mode Development
-
-### Mobile (`apps/mobile`)
-```bash
-npm run dev:mobile
-```
-
-### Web Player (`apps/web`)
-```bash
-npm run dev:web
-```
-
-### Backend Opsional (`services/api`)
-```bash
-cd services/api
-.venv/bin/uvicorn main:app --host 0.0.0.0 --port 8787 --reload
+npm run release:apk -- 0.5.0
 ```
