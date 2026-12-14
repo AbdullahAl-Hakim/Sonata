@@ -1,6 +1,6 @@
 [package]
 name = "sonata-desktop"
-version = "0.5.0"
+version = "0.5.1"
 description = "Sonata — Personal Music Listening Room (Desktop)"
 authors = ["AbdullahAl-Hakim"]
 edition = "2021"
