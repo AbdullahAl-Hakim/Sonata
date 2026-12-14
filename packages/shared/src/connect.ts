@@ -79,6 +79,10 @@ export type ConnectMessage =
       deviceId: string;
     }
   | {
+      type: 'kick_device';
+      deviceId: string;
+    }
+  | {
       type: 'library_sync';
       fromDeviceId: string;
       library: SyncedLibraryState;

@@ -3874,16 +3874,35 @@ export function App() {
                               </div>
                             </div>
                           </div>
-                          {!isActive && (
-                            <button
-                              type="button"
-                              className="outline-btn"
-                              style={{ height: 32, padding: '0 10px', fontSize: '0.76rem' }}
-                              onClick={() => requestHandoffTo(dev.deviceId)}
-                            >
-                              Pindah ke sini
-                            </button>
-                          )}
+                          <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+                            {!isActive && (
+                              <button
+                                type="button"
+                                className="outline-btn"
+                                style={{ height: 32, padding: '0 10px', fontSize: '0.76rem' }}
+                                onClick={() => requestHandoffTo(dev.deviceId)}
+                              >
+                                Pindah ke sini
+                              </button>
+                            )}
+                            {!isSelf && (
+                              <button
+                                type="button"
+                                className="icon-btn"
+                                style={{ color: 'var(--danger)' }}
+                                title="Putuskan & Hapus Perangkat"
+                                onClick={() => {
+                                  sendConnectMessage({
+                                    type: 'kick_device',
+                                    deviceId: dev.deviceId,
+                                  });
+                                  showToast(`${dev.name} diputuskan`);
+                                }}
+                              >
+                                <Trash2 size={15} />
+                              </button>
+                            )}
+                          </div>
                         </div>
                       );
                     })}

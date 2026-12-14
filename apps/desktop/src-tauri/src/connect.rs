@@ -353,6 +353,13 @@ async fn handle_socket(
 
     {
         let mut clients = hub.clients.write().await;
+        // Evict stale duplicate connections with same deviceId or legacy default mobile-sonata ID
+        clients.retain(|id, existing| {
+            id != &device_id
+                && !(platform == "mobile"
+                    && existing.info.platform == "mobile"
+                    && existing.info.name == name)
+        });
         clients.insert(
             device_id.clone(),
             ConnectedClient {
@@ -400,6 +407,19 @@ async fn handle_socket(
                     {
                         let mut active = hub.active_player_id.write().await;
                         *active = Some(new_id.to_string());
+                    }
+                    broadcast_devices(&hub).await;
+                }
+            }
+            "kick_device" => {
+                if let Some(target_id) = parsed.get("deviceId").and_then(|v| v.as_str()) {
+                    {
+                        let mut clients = hub.clients.write().await;
+                        clients.remove(target_id);
+                        let mut active = hub.active_player_id.write().await;
+                        if active.as_deref() == Some(target_id) {
+                            *active = clients.keys().next().cloned();
+                        }
                     }
                     broadcast_devices(&hub).await;
                 }
