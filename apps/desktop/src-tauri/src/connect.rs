@@ -334,6 +334,136 @@ async fn broadcast_devices(hub: &Arc<HubState>) {
     }
 }
 
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct EqualizerState {
+    available: bool,
+    bands: [i32; 10],
+    preset: String,
+    pending: bool,
+}
+
+impl EqualizerState {
+    fn unavailable() -> Self {
+        Self {
+            available: false,
+            bands: [0; 10],
+            preset: "Flat".to_string(),
+            pending: false,
+        }
+    }
+}
+
+fn find_equalizer_script() -> Option<PathBuf> {
+    #[cfg(not(target_os = "linux"))]
+    {
+        return None;
+    }
+
+    #[cfg(target_os = "linux")]
+    {
+        if let Ok(custom) = std::env::var("SONATA_EQ_SCRIPT") {
+            let p = PathBuf::from(custom);
+            if p.is_file() {
+                return Some(p);
+            }
+        }
+        let data_home = std::env::var("XDG_DATA_HOME")
+            .ok()
+            .filter(|v| !v.trim().is_empty())
+            .map(PathBuf::from)
+            .or_else(|| {
+                std::env::var("HOME")
+                    .ok()
+                    .map(|h| PathBuf::from(h).join(".local/share"))
+            })?;
+        let candidate = data_home.join("serpantinum/src/quickshell/media/equalizer.sh");
+        if candidate.is_file() {
+            Some(candidate)
+        } else {
+            None
+        }
+    }
+}
+
+async fn read_equalizer_state() -> EqualizerState {
+    let Some(script) = find_equalizer_script() else {
+        return EqualizerState::unavailable();
+    };
+    let output = match tokio::process::Command::new("bash")
+        .arg(&script)
+        .arg("get")
+        .output()
+        .await
+    {
+        Ok(out) if out.status.success() => out,
+        _ => return EqualizerState::unavailable(),
+    };
+
+    let raw = String::from_utf8_lossy(&output.stdout);
+    let Ok(val) = serde_json::from_str::<Value>(raw.trim()) else {
+        return EqualizerState {
+            available: true,
+            bands: [0; 10],
+            preset: "Flat".to_string(),
+            pending: false,
+        };
+    };
+
+    let mut bands = [0i32; 10];
+    for i in 0..10 {
+        let key = format!("b{}", i + 1);
+        let parsed = match val.get(&key) {
+            Some(Value::Number(n)) => n.as_f64().map(|f| f.round() as i32),
+            Some(Value::String(s)) => s.trim().parse::<f64>().ok().map(|f| f.round() as i32),
+            _ => None,
+        };
+        bands[i] = parsed.unwrap_or(0).clamp(-12, 12);
+    }
+
+    let preset = val
+        .get("preset")
+        .and_then(|v| v.as_str())
+        .unwrap_or("Flat")
+        .to_string();
+    let pending = val
+        .get("pending")
+        .and_then(|v| v.as_bool())
+        .unwrap_or(false);
+
+    EqualizerState {
+        available: true,
+        bands,
+        preset,
+        pending,
+    }
+}
+
+async fn run_equalizer_cmd(args: &[&str]) -> bool {
+    let Some(script) = find_equalizer_script() else {
+        return false;
+    };
+    let mut cmd = tokio::process::Command::new("bash");
+    cmd.arg(&script);
+    for a in args {
+        cmd.arg(a);
+    }
+    matches!(cmd.status().await, Ok(s) if s.success())
+}
+
+async fn broadcast_equalizer_state(hub: &Arc<HubState>) {
+    let state = read_equalizer_state().await;
+    let payload = json!({
+        "type": "eq_state",
+        "state": state,
+    })
+    .to_string();
+    let clients = hub.clients.read().await;
+    for c in clients.values() {
+        let _ = c.tx.send(payload.clone());
+    }
+}
+
 async fn handle_socket(
     socket: WebSocket,
     hub: Arc<HubState>,
@@ -388,6 +518,16 @@ async fn handle_socket(
     if let Some(last) = hub.last_playback.read().await.clone() {
         let _ = tx.send(last);
     }
+
+    // Send current laptop Equalizer state to newly connected client
+    let initial_eq = read_equalizer_state().await;
+    let _ = tx.send(
+        json!({
+            "type": "eq_state",
+            "state": initial_eq,
+        })
+        .to_string(),
+    );
 
     while let Some(Ok(msg)) = ws_rx.next().await {
         let text = match msg {
@@ -462,6 +602,55 @@ async fn handle_socket(
                 for (id, client) in clients.iter() {
                     if id != &device_id {
                         let _ = client.tx.send(text.clone());
+                    }
+                }
+            }
+            "eq_get" => {
+                let state = read_equalizer_state().await;
+                let _ = tx.send(
+                    json!({
+                        "type": "eq_state",
+                        "state": state,
+                    })
+                    .to_string(),
+                );
+            }
+            "eq_set_band" => {
+                let band = parsed
+                    .get("band")
+                    .and_then(|v| v.as_i64())
+                    .unwrap_or(0);
+                let value = parsed
+                    .get("value")
+                    .and_then(|v| v.as_f64())
+                    .map(|f| f.round() as i32)
+                    .unwrap_or(0)
+                    .clamp(-12, 12);
+                let apply_now = parsed
+                    .get("apply")
+                    .and_then(|v| v.as_bool())
+                    .unwrap_or(true);
+                if (1..=10).contains(&band) {
+                    let b_str = band.to_string();
+                    let v_str = value.to_string();
+                    if run_equalizer_cmd(&["set_band", &b_str, &v_str]).await && apply_now {
+                        let _ = run_equalizer_cmd(&["apply"]).await;
+                    }
+                    broadcast_equalizer_state(&hub).await;
+                }
+            }
+            "eq_apply" => {
+                let _ = run_equalizer_cmd(&["apply"]).await;
+                broadcast_equalizer_state(&hub).await;
+            }
+            "eq_preset" => {
+                if let Some(preset) = parsed.get("preset").and_then(|v| v.as_str()) {
+                    const ALLOWED: &[&str] = &[
+                        "Flat", "Bass", "Treble", "Vocal", "Pop", "Rock", "Jazz", "Classic",
+                    ];
+                    if ALLOWED.contains(&preset) {
+                        let _ = run_equalizer_cmd(&["preset", preset]).await;
+                        broadcast_equalizer_state(&hub).await;
                     }
                 }
             }

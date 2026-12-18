@@ -31,7 +31,45 @@ export type RemoteCommand =
   | { type: 'seek'; positionSec: number }
   | { type: 'setVolume'; volume: number }
   | { type: 'playList'; tracks: Track[]; index: number; contextName: string }
+  | { type: 'jumpQueue'; index: number }
+  | { type: 'removeQueue'; index: number }
+  | { type: 'clearQueue' }
+  | { type: 'playNextInQueue'; track: Track }
+  | { type: 'addToQueue'; track: Track }
   | { type: 'handoff'; targetDeviceId: string; snapshot: PlaybackSnapshot };
+
+export const EQUALIZER_BAND_LABELS = [
+  '31',
+  '63',
+  '125',
+  '250',
+  '500',
+  '1k',
+  '2k',
+  '4k',
+  '8k',
+  '16k',
+] as const;
+
+export const EQUALIZER_PRESETS = [
+  'Flat',
+  'Bass',
+  'Treble',
+  'Vocal',
+  'Pop',
+  'Rock',
+  'Jazz',
+  'Classic',
+] as const;
+
+export type EqualizerPresetName = (typeof EQUALIZER_PRESETS)[number] | 'Custom';
+
+export interface EqualizerState {
+  available: boolean;
+  bands: number[];
+  preset: EqualizerPresetName | string;
+  pending: boolean;
+}
 
 export interface SyncedPlaylist {
   id: string;
@@ -87,6 +125,26 @@ export type ConnectMessage =
       fromDeviceId: string;
       library: SyncedLibraryState;
       replyExpected?: boolean;
+    }
+  | {
+      type: 'eq_state';
+      state: EqualizerState;
+    }
+  | {
+      type: 'eq_get';
+    }
+  | {
+      type: 'eq_set_band';
+      band: number; // 1..10
+      value: number; // -12..12
+      apply?: boolean;
+    }
+  | {
+      type: 'eq_apply';
+    }
+  | {
+      type: 'eq_preset';
+      preset: string;
     };
 
 export interface ConnectPairingInfo {

@@ -373,10 +373,14 @@ class MusicController {
 
     const activeTrack =
       this.currentIndex >= 0 ? this.queue[this.currentIndex] : null;
+    const sameQueueContext =
+      this.originalQueue.length === list.length &&
+      this.originalQueue[startIndex]?.videoId === target.videoId;
     if (
       !options?.force &&
       !options?.shuffleNow &&
-      activeTrack?.videoId === target.videoId
+      activeTrack?.videoId === target.videoId &&
+      sameQueueContext
     ) {
       await this.togglePlay();
       return;
@@ -452,6 +456,18 @@ class MusicController {
     if (origIdx >= 0) {
       this.originalQueue = this.originalQueue.filter((_, i) => i !== origIdx);
     }
+    this.emit();
+    this.savePlaybackSnapshot().catch(() => {});
+  }
+
+  clearUpcomingQueue(): void {
+    if (this.currentIndex < 0 || this.currentIndex >= this.queue.length - 1) {
+      return;
+    }
+    const current = this.queue[this.currentIndex];
+    this.queue = this.queue.slice(0, this.currentIndex + 1);
+    this.originalQueue = current ? [current] : [];
+    this.smartInjectedIds.clear();
     this.emit();
     this.savePlaybackSnapshot().catch(() => {});
   }

@@ -39,6 +39,9 @@ interface ConnectModalProps {
   onSendCommand: (cmd: RemoteCommand, targetDeviceId?: string) => void;
   onHandoffTo: (targetDeviceId: string) => void;
   onSyncNow: () => void;
+  eqAvailable?: boolean;
+  eqPreset?: string;
+  onOpenEqualizer?: () => void;
 }
 
 export function ConnectModal({
@@ -57,6 +60,9 @@ export function ConnectModal({
   onSendCommand,
   onHandoffTo,
   onSyncNow,
+  eqAvailable,
+  eqPreset,
+  onOpenEqualizer,
 }: ConnectModalProps) {
   const styles = useMemo(() => createStyles(theme), [theme]);
   const [inputCode, setInputCode] = useState(
@@ -386,6 +392,37 @@ export function ConnectModal({
                     </TouchableOpacity>
                   );
                 })}
+              </View>
+            )}
+
+            {connected && eqAvailable && onOpenEqualizer && (
+              <View style={{ marginTop: 14 }}>
+                <Text style={styles.sectionLabel}>AUDIO LAPTOP</Text>
+                <TouchableOpacity
+                  activeOpacity={0.75}
+                  style={styles.deviceRow}
+                  onPress={() => {
+                    onClose();
+                    onOpenEqualizer();
+                  }}
+                >
+                  <Ionicons
+                    name="options-outline"
+                    size={18}
+                    color={theme.accent}
+                  />
+                  <View style={{ flex: 1 }}>
+                    <Text style={styles.deviceName}>Equalizer Laptop</Text>
+                    <Text style={styles.deviceSub}>
+                      Preset aktif: {eqPreset || 'Flat'} • Ketuk untuk atur 10 band
+                    </Text>
+                  </View>
+                  <Ionicons
+                    name="chevron-forward"
+                    size={18}
+                    color={theme.textMuted}
+                  />
+                </TouchableOpacity>
               </View>
             )}
           </ScrollView>

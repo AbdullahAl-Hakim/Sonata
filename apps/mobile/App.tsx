@@ -38,6 +38,7 @@ import {
   type ConnectMessage,
   type ConnectPairingInfo,
   type DeviceInfo,
+  type EqualizerState,
   type PlaybackSnapshot,
   type RemoteCommand,
   type SyncedLibraryState,
@@ -75,6 +76,7 @@ import { SettingsModal } from './src/components/SettingsModal';
 import { AiAssistantModal } from './src/components/AiAssistantModal';
 import { OfflinePlaylistModal } from './src/components/OfflinePlaylistModal';
 import { ConnectModal } from './src/components/ConnectModal';
+import { EqualizerModal } from './src/components/EqualizerModal';
 
 const ANDROID_TOP_INSET =
   Platform.OS === 'android' ? (RNStatusBar.currentHeight ?? 32) : 0;
@@ -199,6 +201,8 @@ export default function App() {
   const [activePlayerId, setActivePlayerId] = useState<string | null>(null);
   const [remotePlayback, setRemotePlayback] =
     useState<PlaybackSnapshot | null>(null);
+  const [remoteEq, setRemoteEq] = useState<EqualizerState | null>(null);
+  const [eqModalOpen, setEqModalOpen] = useState(false);
   const [lastSyncedAt, setLastSyncedAt] = useState<number | null>(null);
   const connectWsRef = useRef<WebSocket | null>(null);
   const applyingSyncRef = useRef<boolean>(false);
@@ -294,6 +298,8 @@ export default function App() {
             setActivePlayerId(msg.activePlayerId);
           } else if (msg.type === 'playback_state') {
             setRemotePlayback(msg.snapshot);
+          } else if (msg.type === 'eq_state') {
+            setRemoteEq(msg.state);
           } else if (msg.type === 'library_sync') {
             const merged = mergeLibraryState(buildMobileLibrary(), msg.library);
             applyingSyncRef.current = true;
@@ -353,6 +359,7 @@ export default function App() {
       ws.onclose = () => {
         if (!disposed) {
           setConnectOnline(false);
+          setRemoteEq(null);
           reconnectTimer = setTimeout(openWs, 4000);
         }
       };
@@ -554,6 +561,101 @@ export default function App() {
         remotePlayback?.durationSec || remoteTrack?.durationSeconds || 0,
       )
     : Math.floor(progress.duration || playerSnap.currentTrack?.durationSeconds || 0);
+  const activeQueue = isRemoteDesktopActive
+    ? remotePlayback?.queue ?? []
+    : playerSnap.queue;
+  const activeQueueIndex = isRemoteDesktopActive
+    ? remotePlayback?.currentIndex ?? -1
+    : playerSnap.currentIndex;
+  const upcomingQueue =
+    activeQueueIndex >= 0 ? activeQueue.slice(activeQueueIndex + 1) : [];
+
+  function handleJumpQueue(index: number) {
+    if (isRemoteDesktopActive && remoteDesktop) {
+      sendConnectMsg({
+        type: 'command',
+        fromDeviceId: mobileDeviceId,
+        targetDeviceId: remoteDesktop.deviceId,
+        command: { type: 'jumpQueue', index },
+      });
+      return;
+    }
+    musicController.jumpToQueueIndex(index).catch(() => {});
+  }
+
+  function handleRemoveFromQueue(index: number) {
+    if (isRemoteDesktopActive && remoteDesktop) {
+      sendConnectMsg({
+        type: 'command',
+        fromDeviceId: mobileDeviceId,
+        targetDeviceId: remoteDesktop.deviceId,
+        command: { type: 'removeQueue', index },
+      });
+      return;
+    }
+    musicController.removeFromQueue(index);
+  }
+
+  function handleClearUpcomingQueue() {
+    if (isRemoteDesktopActive && remoteDesktop) {
+      sendConnectMsg({
+        type: 'command',
+        fromDeviceId: mobileDeviceId,
+        targetDeviceId: remoteDesktop.deviceId,
+        command: { type: 'clearQueue' },
+      });
+      showToast('Antrean Laptop dibersihkan');
+      return;
+    }
+    musicController.clearUpcomingQueue();
+    showToast('Antrean berikutnya dibersihkan');
+  }
+
+  function handlePlayNextInQueue(tr: Track) {
+    if (isRemoteDesktopActive && remoteDesktop) {
+      sendConnectMsg({
+        type: 'command',
+        fromDeviceId: mobileDeviceId,
+        targetDeviceId: remoteDesktop.deviceId,
+        command: { type: 'playNextInQueue', track: tr },
+      });
+      showToast('Akan diputar berikutnya di Laptop');
+      return;
+    }
+    musicController.playNextInQueue(tr);
+    showToast('Akan diputar berikutnya');
+  }
+
+  function handleAddToQueue(tr: Track) {
+    if (isRemoteDesktopActive && remoteDesktop) {
+      sendConnectMsg({
+        type: 'command',
+        fromDeviceId: mobileDeviceId,
+        targetDeviceId: remoteDesktop.deviceId,
+        command: { type: 'addToQueue', track: tr },
+      });
+      showToast('Ditambahkan ke antrean Laptop');
+      return;
+    }
+    musicController.addToQueue(tr);
+    showToast('Ditambahkan ke antrean');
+  }
+
+  function sendEqSetBand(band: number, value: number, apply = true) {
+    sendConnectMsg({ type: 'eq_set_band', band, value, apply });
+  }
+
+  function sendEqPreset(preset: string) {
+    sendConnectMsg({ type: 'eq_preset', preset });
+  }
+
+  function sendEqApply() {
+    sendConnectMsg({ type: 'eq_apply' });
+  }
+
+  function sendEqRefresh() {
+    sendConnectMsg({ type: 'eq_get' });
+  }
   const displayError = error || playerSnap.error;
 
   const activePlaylist = useMemo(
@@ -1922,7 +2024,7 @@ export default function App() {
                       key={`recent-${tr.videoId}-${idx}`}
                       style={styles.recentCard}
                       activeOpacity={0.8}
-                      onPress={() => playFromList(recentlyPlayed, idx)}
+                      onPress={() => playFromList([tr], 0)}
                     >
                       <Image
                         source={{ uri: tr.thumbnail }}
@@ -2171,8 +2273,8 @@ export default function App() {
                 {searchTracks.length > 0 && (
                   <View style={styles.section}>
                     <Text style={styles.sectionTitle}>Lagu</Text>
-                    {searchTracks.map((tr, idx) =>
-                      renderTrackItem(tr, searchTracks, idx),
+                    {searchTracks.map((tr) =>
+                      renderTrackItem(tr, [tr], 0),
                     )}
                   </View>
                 )}
@@ -2820,88 +2922,138 @@ export default function App() {
               <View style={styles.queueWrap}>
                 <View style={styles.queueHeader}>
                   <Text style={styles.sectionTitle}>
-                    Antrean ({playerSnap.queue.length})
+                    Antrean{isRemoteDesktopActive ? ' Laptop' : ''} ({upcomingQueue.length})
                   </Text>
-                  <TouchableOpacity
-                    style={[
-                      styles.radioPill,
-                      playerSnap.autoRadio && styles.radioPillActive,
-                    ]}
-                    onPress={() => musicController.toggleAutoRadio()}
-                  >
-                    <Ionicons
-                      name="radio-outline"
-                      size={14}
-                      color={
-                        playerSnap.autoRadio ? theme.accent : theme.textMuted
-                      }
-                    />
-                    <Text
-                      style={[
-                        styles.radioPillTxt,
-                        playerSnap.autoRadio && { color: theme.accent },
-                      ]}
-                    >
-                      Auto-Radio {playerSnap.autoRadio ? 'ON' : 'OFF'}
-                    </Text>
-                  </TouchableOpacity>
+                  <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8 }}>
+                    {upcomingQueue.length > 0 && (
+                      <TouchableOpacity
+                        style={styles.radioPill}
+                        onPress={handleClearUpcomingQueue}
+                      >
+                        <Ionicons
+                          name="trash-outline"
+                          size={13}
+                          color={theme.textSecondary}
+                        />
+                        <Text style={styles.radioPillTxt}>Bersihkan</Text>
+                      </TouchableOpacity>
+                    )}
+                    {!isRemoteDesktopActive && (
+                      <TouchableOpacity
+                        style={[
+                          styles.radioPill,
+                          playerSnap.autoRadio && styles.radioPillActive,
+                        ]}
+                        onPress={() => musicController.toggleAutoRadio()}
+                      >
+                        <Ionicons
+                          name="radio-outline"
+                          size={14}
+                          color={
+                            playerSnap.autoRadio ? theme.accent : theme.textMuted
+                          }
+                        />
+                        <Text
+                          style={[
+                            styles.radioPillTxt,
+                            playerSnap.autoRadio && { color: theme.accent },
+                          ]}
+                        >
+                          Radio {playerSnap.autoRadio ? 'ON' : 'OFF'}
+                        </Text>
+                      </TouchableOpacity>
+                    )}
+                  </View>
                 </View>
 
                 <ScrollView contentContainerStyle={{ paddingBottom: 16 }}>
-                  {playerSnap.queue.map((tr, idx) => {
-                    const isCurrent = idx === playerSnap.currentIndex;
-                    const isSmartPick = playerSnap.smartInjectedIds.includes(
-                      tr.videoId,
-                    );
-                    return (
-                      <TouchableOpacity
-                        key={`q-${tr.videoId}-${idx}`}
+                  {activeQueueIndex >= 0 && activeQueue[activeQueueIndex] && (
+                    <>
+                      <Text
                         style={[
-                          styles.queueRow,
-                          isCurrent && styles.trackRowActive,
+                          styles.artist,
+                          { fontWeight: '700', marginBottom: 6, marginTop: 2 },
                         ]}
-                        onPress={() => musicController.jumpToQueueIndex(idx)}
                       >
+                        SEDANG DIPUTAR
+                      </Text>
+                      <View style={[styles.queueRow, styles.trackRowActive]}>
                         <Image
-                          source={{ uri: tr.thumbnail }}
+                          source={{ uri: activeQueue[activeQueueIndex].thumbnail }}
                           style={styles.queueThumb}
                         />
                         <View style={styles.meta}>
                           <Text
-                            style={[
-                              styles.title,
-                              isCurrent && styles.titleActive,
-                            ]}
+                            style={[styles.title, styles.titleActive]}
                             numberOfLines={1}
                           >
-                            {dTitle(tr.title)}
+                            {dTitle(activeQueue[activeQueueIndex].title)}
                           </Text>
-                          <View style={styles.queueSubRow}>
-                            <Text style={styles.artist} numberOfLines={1}>
-                              {dArtists(tr.artists)}
-                            </Text>
-                            {isSmartPick && (
-                              <View style={styles.smartPill}>
-                                <Ionicons
-                                  name="sparkles"
-                                  size={10}
-                                  color={theme.accent}
-                                />
-                                <Text style={styles.smartPillTxt}>Smart</Text>
-                              </View>
-                            )}
-                          </View>
+                          <Text style={styles.artist} numberOfLines={1}>
+                            {dArtists(activeQueue[activeQueueIndex].artists)}
+                          </Text>
                         </View>
-                        {isCurrent ? (
-                          <Ionicons
-                            name="volume-high"
-                            size={18}
-                            color={theme.accent}
+                        <Ionicons
+                          name="volume-high"
+                          size={18}
+                          color={theme.accent}
+                        />
+                      </View>
+                    </>
+                  )}
+
+                  <Text
+                    style={[
+                      styles.artist,
+                      { fontWeight: '700', marginTop: 14, marginBottom: 6 },
+                    ]}
+                  >
+                    BERIKUTNYA ({upcomingQueue.length})
+                  </Text>
+
+                  {upcomingQueue.length === 0 ? (
+                    <Text style={[styles.artist, { paddingVertical: 12 }]}>
+                      Tidak ada lagu berikutnya. Auto-Radio akan memutar lagu serupa.
+                    </Text>
+                  ) : (
+                    upcomingQueue.map((tr, offset) => {
+                      const actualIdx = activeQueueIndex + 1 + offset;
+                      const isSmartPick =
+                        !isRemoteDesktopActive &&
+                        playerSnap.smartInjectedIds.includes(tr.videoId);
+                      return (
+                        <TouchableOpacity
+                          key={`q-${tr.videoId}-${actualIdx}`}
+                          style={styles.queueRow}
+                          onPress={() => handleJumpQueue(actualIdx)}
+                        >
+                          <Image
+                            source={{ uri: tr.thumbnail }}
+                            style={styles.queueThumb}
                           />
-                        ) : (
+                          <View style={styles.meta}>
+                            <Text style={styles.title} numberOfLines={1}>
+                              {dTitle(tr.title)}
+                            </Text>
+                            <View style={styles.queueSubRow}>
+                              <Text style={styles.artist} numberOfLines={1}>
+                                {dArtists(tr.artists)}
+                              </Text>
+                              {isSmartPick && (
+                                <View style={styles.smartPill}>
+                                  <Ionicons
+                                    name="sparkles"
+                                    size={10}
+                                    color={theme.accent}
+                                  />
+                                  <Text style={styles.smartPillTxt}>Smart</Text>
+                                </View>
+                              )}
+                            </View>
+                          </View>
                           <TouchableOpacity
                             style={styles.moreBtn}
-                            onPress={() => musicController.removeFromQueue(idx)}
+                            onPress={() => handleRemoveFromQueue(actualIdx)}
                           >
                             <Ionicons
                               name="close"
@@ -2909,10 +3061,10 @@ export default function App() {
                               color={theme.textMuted}
                             />
                           </TouchableOpacity>
-                        )}
-                      </TouchableOpacity>
-                    );
-                  })}
+                        </TouchableOpacity>
+                      );
+                    })
+                  )}
                   {playerSnap.radioLoading && (
                     <ActivityIndicator
                       color={theme.accent}
@@ -3148,6 +3300,31 @@ export default function App() {
                   </Text>
                 </TouchableOpacity>
 
+                {connectOnline && remoteEq?.available && (
+                  <TouchableOpacity
+                    style={styles.bottomActionPill}
+                    onPress={() => setEqModalOpen(true)}
+                  >
+                    <Ionicons
+                      name="options-outline"
+                      size={18}
+                      color={
+                        remoteEq.preset !== 'Flat'
+                          ? theme.accent
+                          : theme.textSecondary
+                      }
+                    />
+                    <Text
+                      style={[
+                        styles.bottomActionTxt,
+                        remoteEq.preset !== 'Flat' && { color: theme.accent },
+                      ]}
+                    >
+                      EQ
+                    </Text>
+                  </TouchableOpacity>
+                )}
+
                 <TouchableOpacity
                   style={styles.bottomActionPill}
                   onPress={() => setSleepModalOpen(true)}
@@ -3281,14 +3458,8 @@ export default function App() {
         }
         canRemoveFromPlaylist={Boolean(actionTrack?.playlistId)}
         onClose={() => setActionTrack(null)}
-        onPlayNext={(tr) => {
-          musicController.playNextInQueue(tr);
-          showToast('Akan diputar berikutnya');
-        }}
-        onAddToQueue={(tr) => {
-          musicController.addToQueue(tr);
-          showToast('Ditambahkan ke antrean');
-        }}
+        onPlayNext={(tr) => handlePlayNextInQueue(tr)}
+        onAddToQueue={(tr) => handleAddToQueue(tr)}
         onAddToPlaylist={(tr) =>
           setPlaylistModalState({ visible: true, track: tr })
         }
@@ -3392,6 +3563,9 @@ export default function App() {
         activePlayerId={activePlayerId}
         remotePlayback={remotePlayback}
         lastSyncedAt={lastSyncedAt}
+        eqAvailable={Boolean(remoteEq?.available)}
+        eqPreset={remoteEq?.preset}
+        onOpenEqualizer={() => setEqModalOpen(true)}
         onClose={() => setConnectOpen(false)}
         onSavePairing={(info) => {
           setConnectPairing(info);
@@ -3504,6 +3678,18 @@ export default function App() {
           });
           showToast('Menyinkronkan akun...');
         }}
+      />
+
+      <EqualizerModal
+        visible={eqModalOpen}
+        theme={theme}
+        connected={connectOnline}
+        eqState={remoteEq}
+        onClose={() => setEqModalOpen(false)}
+        onSetBand={sendEqSetBand}
+        onSelectPreset={sendEqPreset}
+        onApply={sendEqApply}
+        onRefresh={sendEqRefresh}
       />
     </SafeAreaView>
   );

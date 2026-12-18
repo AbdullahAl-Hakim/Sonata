@@ -704,6 +704,24 @@ export function App() {
     const audio = audioRef.current;
     if (!apiReady || !audio || !currentTrack) return;
 
+    let cancelled = false;
+    let startTimer: number | null = null;
+
+    // Force a Paused/Stopped -> Playing transition on D-Bus MPRIS when switching tracks
+    // so Linux MPRIS widgets reset elapsed time to 00:00 just like on the first song.
+    audio.pause();
+    setIsPlaying(false);
+    if (typeof navigator !== 'undefined' && 'mediaSession' in navigator) {
+      try {
+        navigator.mediaSession.playbackState = 'paused';
+        if (typeof navigator.mediaSession.setPositionState === 'function') {
+          navigator.mediaSession.setPositionState();
+        }
+      } catch {
+        // ignore
+      }
+    }
+
     if (!restoredNoAutoplayRef.current && !pendingSeekRef.current) {
       setCurrentTime(0);
     }
@@ -723,16 +741,21 @@ export function App() {
 
     setBuffering(true);
     setError(null);
-    audio
-      .play()
-      .then(() => {
-        setIsPlaying(true);
-        setBuffering(false);
-      })
-      .catch(() => {
-        setIsPlaying(false);
-        setBuffering(false);
-      });
+    startTimer = window.setTimeout(() => {
+      if (cancelled) return;
+      audio
+        .play()
+        .then(() => {
+          if (cancelled) return;
+          setIsPlaying(true);
+          setBuffering(false);
+        })
+        .catch(() => {
+          if (cancelled) return;
+          setIsPlaying(false);
+          setBuffering(false);
+        });
+    }, 90);
 
     setRecentTracks((prev) =>
       [currentTrack, ...prev.filter((t) => t.videoId !== currentTrack.videoId)].slice(0, 20),
@@ -748,6 +771,11 @@ export function App() {
         },
       };
     });
+
+    return () => {
+      cancelled = true;
+      if (startTimer !== null) window.clearTimeout(startTimer);
+    };
   }, [api, apiReady, currentTrack?.videoId]);
 
   // Sync Volume
@@ -1004,9 +1032,63 @@ export function App() {
                   if (cmd.tracks.length > 0) {
                     restoredNoAutoplayRef.current = false;
                     pendingSeekRef.current = null;
-                    setQueue(cmd.tracks);
+                    setQueue([...cmd.tracks]);
                     setQueueContext(cmd.contextName || 'Sonata Remote');
                     setCurrentIndex(Math.max(0, Math.min(cmd.index, cmd.tracks.length - 1)));
+                    setSmartInjectedIds(new Set());
+                  }
+                } else if (cmd.type === 'jumpQueue') {
+                  setCurrentIndex((prevIdx) => {
+                    const qLen = connectStateRef.current?.queue.length ?? 0;
+                    if (cmd.index >= 0 && cmd.index < qLen) return cmd.index;
+                    return prevIdx;
+                  });
+                } else if (cmd.type === 'removeQueue') {
+                  const idx = cmd.index;
+                  const curIdx = connectStateRef.current?.currentIndex ?? -1;
+                  const qLen = connectStateRef.current?.queue.length ?? 0;
+                  if (idx >= 0 && idx < qLen && idx !== curIdx) {
+                    setQueue((prev) => prev.filter((_, i) => i !== idx));
+                    if (idx < curIdx) {
+                      setCurrentIndex((prev) => Math.max(0, prev - 1));
+                    }
+                  }
+                } else if (cmd.type === 'clearQueue') {
+                  const curIdx = connectStateRef.current?.currentIndex ?? -1;
+                  const qLen = connectStateRef.current?.queue.length ?? 0;
+                  if (curIdx >= 0 && curIdx < qLen) {
+                    setQueue((prev) => prev.slice(0, curIdx + 1));
+                    setSmartInjectedIds(new Set());
+                  }
+                } else if (cmd.type === 'playNextInQueue') {
+                  const tr = cmd.track;
+                  if (tr?.videoId) {
+                    const curIdx = connectStateRef.current?.currentIndex ?? -1;
+                    const qLen = connectStateRef.current?.queue.length ?? 0;
+                    if (qLen === 0 || curIdx < 0) {
+                      setQueue([tr]);
+                      setQueueContext(tr.title);
+                      setCurrentIndex(0);
+                    } else {
+                      setQueue((prev) => {
+                        const next = [...prev];
+                        next.splice(curIdx + 1, 0, tr);
+                        return next;
+                      });
+                    }
+                  }
+                } else if (cmd.type === 'addToQueue') {
+                  const tr = cmd.track;
+                  if (tr?.videoId) {
+                    const curIdx = connectStateRef.current?.currentIndex ?? -1;
+                    const qLen = connectStateRef.current?.queue.length ?? 0;
+                    if (qLen === 0 || curIdx < 0) {
+                      setQueue([tr]);
+                      setQueueContext(tr.title);
+                      setCurrentIndex(0);
+                    } else {
+                      setQueue((prev) => [...prev, tr]);
+                    }
                   }
                 } else if (cmd.type === 'handoff') {
                   const snap = cmd.snapshot;
@@ -1212,14 +1294,34 @@ export function App() {
     const chosen = list[index];
     restoredNoAutoplayRef.current = false;
     pendingSeekRef.current = null;
-    if (currentTrack?.videoId === chosen.videoId && audioRef.current) {
+    if (
+      currentTrack?.videoId === chosen.videoId &&
+      audioRef.current &&
+      queue.length === list.length &&
+      queueContext === contextName
+    ) {
       togglePlay();
       return;
     }
-    setQueue(list);
+    setQueue([...list]);
     setQueueContext(contextName);
     setCurrentIndex(index);
     setSmartInjectedIds(new Set());
+  }
+
+  function removeFromQueue(idx: number) {
+    if (idx < 0 || idx >= queue.length || idx === currentIndex) return;
+    setQueue((prev) => prev.filter((_, i) => i !== idx));
+    if (idx < currentIndex) {
+      setCurrentIndex((prev) => Math.max(0, prev - 1));
+    }
+  }
+
+  function clearUpcomingQueue() {
+    if (currentIndex < 0 || currentIndex >= queue.length - 1) return;
+    setQueue((prev) => prev.slice(0, currentIndex + 1));
+    setSmartInjectedIds(new Set());
+    showToast('Antrean berikutnya dibersihkan');
   }
 
   function playShuffledList(list: Track[], contextName: string) {
@@ -1685,9 +1787,10 @@ export function App() {
   function renderTrackTable(
     tracks: Track[],
     contextName: string,
-    options?: { playlistId?: string; showAlbumCol?: boolean },
+    options?: { playlistId?: string; showAlbumCol?: boolean; singleTrackOnly?: boolean },
   ) {
     const showAlbum = options?.showAlbumCol !== false;
+    const singleOnly = Boolean(options?.singleTrackOnly);
     return (
       <>
         <div className="track-table-head">
@@ -1706,7 +1809,11 @@ export function App() {
             <div
               key={`${tr.videoId}-${idx}`}
               className={`track-row ${isActive ? 'active' : ''}`}
-              onClick={() => playList(tracks, idx, contextName)}
+              onClick={() =>
+                singleOnly
+                  ? playList([tr], 0, contextName)
+                  : playList(tracks, idx, contextName)
+              }
             >
               <div className="track-num">
                 {isActive && isPlaying ? (
@@ -2209,11 +2316,11 @@ export function App() {
                       <h2 className="shelf-title">Baru Diputar</h2>
                     </div>
                     <div className="shelf-row">
-                      {recentTracks.slice(0, 8).map((tr, i) => (
+                      {recentTracks.slice(0, 8).map((tr) => (
                         <div
                           key={tr.videoId}
                           className={`media-card ${currentTrack?.videoId === tr.videoId ? 'active' : ''}`}
-                          onClick={() => playList(recentTracks, i, 'Baru Diputar')}
+                          onClick={() => playList([tr], 0, 'Baru Diputar')}
                         >
                           <div className="media-art-wrap">
                             <img className="media-art" src={tr.thumbnail} alt={tr.title} />
@@ -2355,7 +2462,9 @@ export function App() {
                       <div className="shelf-head">
                         <h2 className="shelf-title">Lagu</h2>
                       </div>
-                      {renderTrackTable(searchTracks, `Pencarian: ${currentView.query}`)}
+                      {renderTrackTable(searchTracks, `Pencarian: ${currentView.query}`, {
+                        singleTrackOnly: true,
+                      })}
                     </section>
                   )}
 
@@ -2982,40 +3091,94 @@ export function App() {
             )}
 
             {rightMode === 'queue' &&
-              (queue.length === 0 ? (
+              (queue.length === 0 || currentIndex < 0 ? (
                 <div className="empty-msg">Antrean masih kosong.</div>
               ) : (
-                <div style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
-                  <div className="side-card-head" style={{ marginBottom: 6 }}>
-                    <span>{queueContext}</span>
-                    <span>{queue.length} lagu</span>
+                <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
+                  <div className="side-card-head" style={{ marginBottom: 2 }}>
+                    <span>Sedang Diputar</span>
+                    <span style={{ opacity: 0.7 }}>{queueContext}</span>
                   </div>
-                  {queue.map((tr, idx) => (
-                    <button
-                      key={`${tr.videoId}-${idx}`}
-                      type="button"
+                  {currentTrack && (
+                    <div
                       className="next-track-btn"
-                      style={{
-                        background:
-                          idx === currentIndex ? 'var(--accent-dim)' : undefined,
-                      }}
-                      onClick={() => setCurrentIndex(idx)}
+                      style={{ background: 'var(--accent-dim)', cursor: 'default' }}
                     >
-                      <img className="track-thumb" src={tr.thumbnail} alt={tr.title} />
+                      <img
+                        className="track-thumb"
+                        src={currentTrack.thumbnail}
+                        alt={currentTrack.title}
+                      />
                       <div className="track-info">
                         <div
                           className="track-name"
-                          style={{
-                            fontSize: '0.82rem',
-                            color: idx === currentIndex ? 'var(--accent)' : undefined,
-                          }}
+                          style={{ fontSize: '0.82rem', color: 'var(--accent)' }}
                         >
-                          {loc(tr.title)}
+                          {loc(currentTrack.title)}
                         </div>
-                        <div className="track-artist">{locArtists(tr.artists)}</div>
+                        <div className="track-artist">{locArtists(currentTrack.artists)}</div>
                       </div>
-                    </button>
-                  ))}
+                    </div>
+                  )}
+
+                  <div
+                    className="side-card-head"
+                    style={{ marginTop: 8, marginBottom: 2, alignItems: 'center' }}
+                  >
+                    <span>
+                      Berikutnya ({Math.max(0, queue.length - currentIndex - 1)})
+                    </span>
+                    {queue.length - currentIndex - 1 > 0 && (
+                      <button
+                        type="button"
+                        className="artist-link"
+                        style={{ fontSize: '0.75rem' }}
+                        onClick={clearUpcomingQueue}
+                      >
+                        Bersihkan
+                      </button>
+                    )}
+                  </div>
+
+                  {queue.length - currentIndex - 1 <= 0 ? (
+                    <div className="empty-msg" style={{ padding: '12px 0' }}>
+                      Tidak ada lagu berikutnya. Auto-Radio akan memutar lagu serupa.
+                    </div>
+                  ) : (
+                    queue.slice(currentIndex + 1).map((tr, offset) => {
+                      const actualIdx = currentIndex + 1 + offset;
+                      return (
+                        <div
+                          key={`${tr.videoId}-${actualIdx}`}
+                          style={{ display: 'flex', alignItems: 'center', gap: 4 }}
+                        >
+                          <button
+                            type="button"
+                            className="next-track-btn"
+                            style={{ flex: 1, minWidth: 0 }}
+                            onClick={() => setCurrentIndex(actualIdx)}
+                          >
+                            <img className="track-thumb" src={tr.thumbnail} alt={tr.title} />
+                            <div className="track-info">
+                              <div className="track-name" style={{ fontSize: '0.82rem' }}>
+                                {loc(tr.title)}
+                              </div>
+                              <div className="track-artist">{locArtists(tr.artists)}</div>
+                            </div>
+                          </button>
+                          <button
+                            type="button"
+                            className="icon-btn"
+                            title="Hapus dari antrean"
+                            style={{ width: 28, height: 28, flexShrink: 0 }}
+                            onClick={() => removeFromQueue(actualIdx)}
+                          >
+                            <X size={14} />
+                          </button>
+                        </div>
+                      );
+                    })
+                  )}
                 </div>
               ))}
           </aside>
