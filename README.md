@@ -7,17 +7,17 @@
 
 ---
 
-## Download Sonata (v0.5.2)
+## Download Sonata (v0.6.0)
 
 Unduh langsung sesuai perangkatmu atau lihat semua versi di **[GitHub Releases](https://github.com/AbdullahAl-Hakim/Sonata/releases/latest)**:
 
 | Platform | Format | Direct Download |
 | :--- | :--- | :--- |
-| **Android** (`arm64-v8a`) | `.apk` | [Download Sonata-v0.5.2-arm64.apk](https://github.com/AbdullahAl-Hakim/Sonata/releases/download/v0.5.2/Sonata-v0.5.2-arm64.apk) |
-| **Linux Desktop** (Universal) | `.AppImage` | [Download Sonata_0.5.2_amd64.AppImage](https://github.com/AbdullahAl-Hakim/Sonata/releases/download/v0.5.2/Sonata_0.5.2_amd64.AppImage) |
-| **Linux Desktop** (Debian / Ubuntu) | `.deb` | [Download Sonata_0.5.2_amd64.deb](https://github.com/AbdullahAl-Hakim/Sonata/releases/download/v0.5.2/Sonata_0.5.2_amd64.deb) |
-| **Windows Desktop** (Installer) | `.exe` | [Download Sonata_0.5.2_x64-setup.exe](https://github.com/AbdullahAl-Hakim/Sonata/releases/download/v0.5.2/Sonata_0.5.2_x64-setup.exe) |
-| **Windows Desktop** (MSI) | `.msi` | [Download Sonata_0.5.2_x64_en-US.msi](https://github.com/AbdullahAl-Hakim/Sonata/releases/download/v0.5.2/Sonata_0.5.2_x64_en-US.msi) |
+| **Android** (`arm64-v8a`) | `.apk` | [Download Sonata-v0.6.0-arm64.apk](https://github.com/AbdullahAl-Hakim/Sonata/releases/download/v0.6.0/Sonata-v0.6.0-arm64.apk) |
+| **Linux Desktop** (Universal) | `.AppImage` | [Download Sonata_0.6.0_amd64.AppImage](https://github.com/AbdullahAl-Hakim/Sonata/releases/download/v0.6.0/Sonata_0.6.0_amd64.AppImage) |
+| **Linux Desktop** (Debian / Ubuntu) | `.deb` | [Download Sonata_0.6.0_amd64.deb](https://github.com/AbdullahAl-Hakim/Sonata/releases/download/v0.6.0/Sonata_0.6.0_amd64.deb) |
+| **Windows Desktop** (Installer) | `.exe` | [Download Sonata_0.6.0_x64-setup.exe](https://github.com/AbdullahAl-Hakim/Sonata/releases/download/v0.6.0/Sonata_0.6.0_x64-setup.exe) |
+| **Windows Desktop** (MSI) | `.msi` | [Download Sonata_0.6.0_x64_en-US.msi](https://github.com/AbdullahAl-Hakim/Sonata/releases/download/v0.6.0/Sonata_0.6.0_x64_en-US.msi) |
 
 ---
 
@@ -99,5 +99,5 @@ apps/mobile/android/app/build/outputs/apk/release/app-release.apk
 
 Untuk build sekaligus publish ke **GitHub Releases** via `gh`:
 ```bash
-npm run release:apk -- 0.5.2
+npm run release:apk -- 0.6.0
 ```
