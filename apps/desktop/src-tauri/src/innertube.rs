@@ -134,6 +134,32 @@ pub struct ArtistSearchResponse {
     pub artists: Vec<ArtistSummary>,
 }
 
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ShortClip {
+    #[serde(flatten)]
+    pub track: Track,
+    pub clip_start_seconds: u64,
+    pub clip_duration_seconds: u64,
+    pub views_text: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ShortsFeedResponse {
+    pub clips: Vec<ShortClip>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct VideoMatchResponse {
+    pub source_video_id: String,
+    pub matched_video_id: Option<String>,
+    pub title: Option<String>,
+    pub duration_seconds: Option<u64>,
+    pub has_video: bool,
+}
+
 #[derive(Debug, Clone)]
 pub struct ResolvedStream {
     pub title: String,
@@ -141,6 +167,17 @@ pub struct ResolvedStream {
     pub mime_type: String,
     pub duration_seconds: Option<u64>,
     pub content_length: Option<u64>,
+    pub user_agent: String,
+    pub expires_at: Instant,
+}
+
+#[derive(Debug, Clone)]
+pub struct ResolvedVideoStream {
+    pub video_url: String,
+    pub duration_seconds: Option<u64>,
+    pub content_length: Option<u64>,
+    pub width: u64,
+    pub height: u64,
     pub user_agent: String,
     pub expires_at: Instant,
 }
@@ -155,6 +192,8 @@ pub struct InnerTubeClient {
     http: Client,
     visitor_cache: Arc<RwLock<Option<CachedVisitor>>>,
     stream_cache: Arc<RwLock<HashMap<String, ResolvedStream>>>,
+    video_cache: Arc<RwLock<HashMap<String, ResolvedVideoStream>>>,
+    video_match_cache: Arc<RwLock<HashMap<String, VideoMatchResponse>>>,
 }
 
 fn duration_regex() -> &'static Regex {
@@ -363,6 +402,8 @@ impl InnerTubeClient {
             http,
             visitor_cache: Arc::new(RwLock::new(None)),
             stream_cache: Arc::new(RwLock::new(HashMap::new())),
+            video_cache: Arc::new(RwLock::new(HashMap::new())),
+            video_match_cache: Arc::new(RwLock::new(HashMap::new())),
         }
     }
 
@@ -1434,5 +1475,522 @@ impl InnerTubeClient {
     pub async fn invalidate_stream(&self, video_id: &str) {
         let mut guard = self.stream_cache.write().await;
         guard.remove(video_id);
+    }
+
+    pub async fn invalidate_video_stream(&self, video_id: &str) {
+        let mut guard = self.video_cache.write().await;
+        guard.remove(video_id);
+    }
+
+    pub async fn search_videos(&self, query: &str, limit: usize) -> Result<Vec<Track>, String> {
+        let data = self
+            .ytm_post(
+                "search",
+                json!({
+                    "query": query,
+                    "params": "EgWKAQIQAWoKEAkQChAFEAMQBA%3D%3D"
+                }),
+            )
+            .await?;
+
+        let mut renderers = Vec::new();
+        collect_by_key(&data, "musicResponsiveListItemRenderer", &mut renderers);
+
+        let mut seen = HashSet::new();
+        let mut tracks = Vec::new();
+
+        for r in renderers {
+            let Some(video_id) = extract_video_id(r) else {
+                continue;
+            };
+            if !seen.insert(video_id.clone()) {
+                continue;
+            }
+
+            let meta = parse_flex_columns(r);
+            let thumbnail = pick_best_thumb(
+                r.pointer("/thumbnail/musicThumbnailRenderer/thumbnail/thumbnails"),
+            );
+            let duration_seconds = meta.duration.as_deref().and_then(parse_duration_seconds);
+
+            tracks.push(Track {
+                video_id,
+                title: if meta.title.is_empty() {
+                    "Untitled".to_string()
+                } else {
+                    meta.title
+                },
+                artists: meta.artists,
+                album: meta.album,
+                album_id: meta.album_id,
+                duration: meta.duration,
+                duration_seconds,
+                thumbnail,
+            });
+
+            if tracks.len() >= limit {
+                break;
+            }
+        }
+
+        Ok(tracks)
+    }
+
+    pub async fn get_shorts_feed(
+        &self,
+        seeds: Vec<String>,
+        limit: usize,
+        genre: Option<&str>,
+        exclude_ids: Vec<String>,
+    ) -> Result<ShortsFeedResponse, String> {
+        let genre_key = genre.unwrap_or("foryou").trim().to_lowercase();
+        let rand_seed = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.subsec_nanos() as usize ^ (d.as_secs() as usize))
+            .unwrap_or(17);
+
+        let mut pool: Vec<String> = match genre_key.as_str() {
+            "indo" => vec![
+                "Lagu Indonesia hits official music video".to_string(),
+                "Pop Indonesia terbaru official music video".to_string(),
+                "Musik Indo viral official music video".to_string(),
+                "Band Indonesia legendaris official music video".to_string(),
+                "Penyanyi Indonesia populer official MV".to_string(),
+                "Indie Indonesia terbaru official music video".to_string(),
+                "Lagu cinta Indonesia official music video".to_string(),
+            ],
+            "pop" => vec![
+                "Top pop hits official music video".to_string(),
+                "Global pop hits official music video 2025".to_string(),
+                "Best pop songs official music video".to_string(),
+                "Billboard pop official music video".to_string(),
+                "Dance pop hits official music video".to_string(),
+                "Synth pop official music video".to_string(),
+            ],
+            "hiphop" => vec![
+                "Hip hop rap hits official music video".to_string(),
+                "Trap hip hop official music video".to_string(),
+                "Rap trending official music video".to_string(),
+                "Old school hip hop official music video".to_string(),
+                "Melodic rap official music video".to_string(),
+                "Hip hop Indonesia official music video".to_string(),
+            ],
+            "rnb" => vec![
+                "R&B soul hits official music video".to_string(),
+                "Chill R&B official music video".to_string(),
+                "Modern R&B official music video".to_string(),
+                "Alternative R&B official music video".to_string(),
+                "Smooth R&B ballad official music video".to_string(),
+            ],
+            "rock" => vec![
+                "Rock hits official music video".to_string(),
+                "Alternative rock official music video".to_string(),
+                "Modern rock official music video".to_string(),
+                "Pop punk rock official music video".to_string(),
+                "Classic rock official music video".to_string(),
+                "Rock Indonesia official music video".to_string(),
+            ],
+            "indie" => vec![
+                "Indie pop hits official music video".to_string(),
+                "Indie Indonesia official music video".to_string(),
+                "Dream pop indie official music video".to_string(),
+                "Bedroom pop indie official music video".to_string(),
+                "Indie rock official music video".to_string(),
+            ],
+            "kpop" => vec![
+                "K-Pop hits official music video".to_string(),
+                "Kpop MV 2025 official music video".to_string(),
+                "Best K-Pop official MV".to_string(),
+                "K-Pop boy group official MV".to_string(),
+                "K-Pop girl group official MV".to_string(),
+                "K-R&B K-Indie official music video".to_string(),
+            ],
+            "jpop" => vec![
+                "J-Pop hits official music video".to_string(),
+                "Japanese pop anime song official music video".to_string(),
+                "Jpop MV official music video".to_string(),
+                "J-Rock official music video".to_string(),
+                "City pop Japanese official music video".to_string(),
+            ],
+            "edm" => vec![
+                "EDM electronic dance hits official music video".to_string(),
+                "House electronic official music video".to_string(),
+                "Festival EDM official music video".to_string(),
+                "Future bass electronic official music video".to_string(),
+                "Melodic techno house official music video".to_string(),
+            ],
+            "lofi" => vec![
+                "Jazz soul chill official music video".to_string(),
+                "Lo-fi chill hop official music video".to_string(),
+                "Neo soul jazz official music video".to_string(),
+                "Bossa nova chill official music video".to_string(),
+                "City jazz pop official music video".to_string(),
+            ],
+            "acoustic" => vec![
+                "Lagu galau Indonesia official music video".to_string(),
+                "Acoustic ballad official music video".to_string(),
+                "Sad pop acoustic official music video".to_string(),
+                "Lagu sedih romantis Indonesia official music video".to_string(),
+                "Piano ballad official music video".to_string(),
+            ],
+            _ => {
+                let mut q: Vec<String> = seeds
+                    .into_iter()
+                    .map(|s| s.trim().to_string())
+                    .filter(|s| !s.is_empty())
+                    .map(|s| format!("{s} official music video"))
+                    .collect();
+
+                let defaults = [
+                    "Indonesia hits official music video",
+                    "Top pop official music video",
+                    "Viral music video 2025",
+                    "Indie hits official music video",
+                    "R&B soul official music video",
+                    "Alternative rock official music video",
+                    "Lagu terbaru Indonesia official MV",
+                    "Global hits official music video",
+                    "K-Pop J-Pop hits official MV",
+                ];
+                for d in defaults {
+                    q.push(d.to_string());
+                }
+                q
+            }
+        };
+
+        // Shuffle query pool with current timestamp seed so every load/refresh picks different queries
+        if pool.len() > 1 {
+            let n = pool.len();
+            for i in 0..n {
+                let j = (i.wrapping_mul(13).wrapping_add(rand_seed)) % n;
+                pool.swap(i, j);
+            }
+        }
+        let queries: Vec<String> = pool.into_iter().take(4).collect();
+
+        let mut seen: HashSet<String> = exclude_ids.into_iter().collect();
+        let mut clips: Vec<ShortClip> = Vec::new();
+
+        for q in queries {
+            if let Ok(videos) = self.search_videos(&q, 10).await {
+                for track in videos {
+                    if !seen.insert(track.video_id.clone()) {
+                        continue;
+                    }
+                    // Skip very short (<35s) or very long (>10m) videos like full concerts
+                    if let Some(dur) = track.duration_seconds {
+                        if dur < 35 || dur > 600 {
+                            continue;
+                        }
+                    }
+                    let total = track.duration_seconds.unwrap_or(180);
+                    let clip_start = ((total as f64 * 0.30) as u64).clamp(20, 75);
+                    let clip_duration = 25u64.min(total.saturating_sub(clip_start).max(15));
+                    clips.push(ShortClip {
+                        track,
+                        clip_start_seconds: clip_start,
+                        clip_duration_seconds: clip_duration,
+                        views_text: None,
+                    });
+                    if clips.len() >= limit {
+                        break;
+                    }
+                }
+            }
+            if clips.len() >= limit {
+                break;
+            }
+        }
+
+        // Light deterministic-ish interleave using current timestamp nanos so refreshes feel fresh
+        let seed_rot = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.subsec_nanos() as usize)
+            .unwrap_or(0);
+        if clips.len() > 2 {
+            let n = clips.len();
+            for i in 0..n {
+                let j = (i.wrapping_mul(7).wrapping_add(seed_rot)) % n;
+                clips.swap(i, j);
+            }
+        }
+
+        Ok(ShortsFeedResponse { clips })
+    }
+
+    pub async fn match_music_video(
+        &self,
+        video_id: &str,
+        title: &str,
+        artist: &str,
+    ) -> VideoMatchResponse {
+        {
+            let guard = self.video_match_cache.read().await;
+            if let Some(cached) = guard.get(video_id) {
+                return cached.clone();
+            }
+        }
+
+        // 1. Check if the track's own videoId already has a non-square real video (not static square Art Track)
+        if let Ok(own) = self.resolve_video_stream(video_id).await {
+            if own.width > 0 && own.height > 0 && own.width != own.height {
+                let res = VideoMatchResponse {
+                    source_video_id: video_id.to_string(),
+                    matched_video_id: Some(video_id.to_string()),
+                    title: Some(title.to_string()),
+                    duration_seconds: own.duration_seconds,
+                    has_video: true,
+                };
+                let mut guard = self.video_match_cache.write().await;
+                guard.insert(video_id.to_string(), res.clone());
+                return res;
+            }
+        }
+
+        // 2. Otherwise search YouTube Music Videos for the official MV
+        let clean_query = format!("{} {} official music video", title.trim(), artist.trim());
+        let mut matched: Option<Track> = None;
+        if let Ok(results) = self.search_videos(&clean_query, 4).await {
+            let lower_title = title.to_lowercase();
+            matched = results
+                .iter()
+                .find(|t| {
+                    let lt = t.title.to_lowercase();
+                    !lt.contains("reaction")
+                        && !lt.contains("karaoke")
+                        && !lt.contains("tutorial")
+                        && (lt.contains(&lower_title)
+                            || lower_title
+                                .split_whitespace()
+                                .take(2)
+                                .any(|w| w.len() > 2 && lt.contains(w)))
+                })
+                .cloned()
+                .or_else(|| results.into_iter().next());
+        }
+
+        let res = match matched {
+            Some(m) => VideoMatchResponse {
+                source_video_id: video_id.to_string(),
+                matched_video_id: Some(m.video_id),
+                title: Some(m.title),
+                duration_seconds: m.duration_seconds,
+                has_video: true,
+            },
+            None => VideoMatchResponse {
+                source_video_id: video_id.to_string(),
+                matched_video_id: None,
+                title: None,
+                duration_seconds: None,
+                has_video: false,
+            },
+        };
+
+        let mut guard = self.video_match_cache.write().await;
+        guard.insert(video_id.to_string(), res.clone());
+        res
+    }
+
+    async fn try_resolve_video_with_client(
+        &self,
+        video_id: &str,
+        client_obj: Value,
+        user_agent: &str,
+        extra_headers: &[(&str, &str)],
+    ) -> Result<ResolvedVideoStream, String> {
+        let mut req = self
+            .http
+            .post(PLAYER_URL)
+            .header("Content-Type", "application/json")
+            .header("User-Agent", user_agent)
+            .header("Origin", "https://www.youtube.com");
+
+        for (k, v) in extra_headers {
+            req = req.header(*k, *v);
+        }
+
+        let res = req
+            .json(&json!({
+                "context": { "client": client_obj },
+                "videoId": video_id,
+                "contentCheckOk": true,
+                "racyCheckOk": true
+            }))
+            .send()
+            .await
+            .map_err(|e| format!("Gagal memuat stream video: {e}"))?;
+
+        if !res.status().is_success() {
+            return Err(format!("Gagal memuat stream video ({})", res.status()));
+        }
+
+        let json: Value = res
+            .json()
+            .await
+            .map_err(|e| format!("Invalid player JSON: {e}"))?;
+
+        let formats = json
+            .pointer("/streamingData/adaptiveFormats")
+            .and_then(|v| v.as_array())
+            .cloned()
+            .unwrap_or_default();
+
+        // Prefer H.264 (avc1) video/mp4 up to 720p for smooth universal hardware decoding
+        let avc_videos: Vec<&Value> = formats
+            .iter()
+            .filter(|f| {
+                let mime = f.get("mimeType").and_then(|m| m.as_str()).unwrap_or("");
+                let has_url = f
+                    .get("url")
+                    .and_then(|u| u.as_str())
+                    .is_some_and(|u| !u.is_empty());
+                has_url && mime.starts_with("video/mp4") && mime.contains("avc1")
+            })
+            .collect();
+
+        // Prefer 480p (itag 135) first for ultra-fast Shorts startup & seeking, then 360p, then 720p
+        let chosen = avc_videos
+            .iter()
+            .find(|f| f.get("height").and_then(|v| v.as_u64()) == Some(480))
+            .copied()
+            .or_else(|| {
+                avc_videos
+                    .iter()
+                    .find(|f| f.get("height").and_then(|v| v.as_u64()) == Some(360))
+                    .copied()
+            })
+            .or_else(|| {
+                avc_videos
+                    .iter()
+                    .filter(|f| {
+                        let h = f.get("height").and_then(|v| v.as_u64()).unwrap_or(0);
+                        (360..=720).contains(&h)
+                    })
+                    .min_by_key(|f| f.get("height").and_then(|v| v.as_u64()).unwrap_or(9999))
+                    .copied()
+            })
+            .or_else(|| {
+                avc_videos
+                    .iter()
+                    .max_by_key(|f| f.get("height").and_then(|v| v.as_u64()).unwrap_or(0))
+                    .copied()
+            })
+            .or_else(|| {
+                formats.iter().find(|f| {
+                    let mime = f.get("mimeType").and_then(|m| m.as_str()).unwrap_or("");
+                    let has_url = f
+                        .get("url")
+                        .and_then(|u| u.as_str())
+                        .is_some_and(|u| !u.is_empty());
+                    has_url && mime.starts_with("video/mp4")
+                })
+            });
+
+        let Some(chosen) = chosen else {
+            let reason = json
+                .pointer("/playabilityStatus/reason")
+                .and_then(|v| v.as_str())
+                .unwrap_or("Video stream tidak tersedia");
+            return Err(reason.to_string());
+        };
+
+        let video_url = chosen
+            .get("url")
+            .and_then(|u| u.as_str())
+            .unwrap_or_default()
+            .to_string();
+        let width = chosen.get("width").and_then(|v| v.as_u64()).unwrap_or(0);
+        let height = chosen.get("height").and_then(|v| v.as_u64()).unwrap_or(0);
+        let content_length = chosen
+            .get("contentLength")
+            .and_then(|v| v.as_str())
+            .and_then(|s| s.parse::<u64>().ok())
+            .or_else(|| chosen.get("contentLength").and_then(|v| v.as_u64()));
+        let duration_seconds = json
+            .pointer("/videoDetails/lengthSeconds")
+            .and_then(|v| v.as_str())
+            .and_then(|s| s.parse::<u64>().ok());
+
+        Ok(ResolvedVideoStream {
+            video_url,
+            duration_seconds,
+            content_length,
+            width,
+            height,
+            user_agent: user_agent.to_string(),
+            expires_at: Instant::now() + STREAM_CACHE_TTL,
+        })
+    }
+
+    pub async fn resolve_video_stream(&self, video_id: &str) -> Result<ResolvedVideoStream, String> {
+        {
+            let guard = self.video_cache.read().await;
+            if let Some(cached) = guard.get(video_id) {
+                if cached.expires_at > Instant::now() {
+                    return Ok(cached.clone());
+                }
+            }
+        }
+
+        let visitor_data = self.get_visitor_data().await;
+        let mut vision_client = json!({
+            "clientName": "VISIONOS",
+            "clientVersion": "1.02",
+            "deviceMake": "Apple",
+            "deviceModel": "RealityDevice17,1",
+            "osName": "visionOS",
+            "osVersion": "26.5.23O471",
+            "hl": "en",
+            "gl": "ID"
+        });
+        if let Some(ref vd) = visitor_data {
+            vision_client["visitorData"] = Value::String(vd.clone());
+        }
+
+        let mut vision_headers: Vec<(&str, &str)> = vec![
+            ("X-YouTube-Client-Name", "101"),
+            ("X-YouTube-Client-Version", "1.02"),
+        ];
+        if let Some(ref vd) = visitor_data {
+            vision_headers.push(("X-Goog-Visitor-Id", vd.as_str()));
+        }
+
+        let primary = self
+            .try_resolve_video_with_client(video_id, vision_client, VISIONOS_UA, &vision_headers)
+            .await;
+
+        let resolved = match primary {
+            Ok(stream) => stream,
+            Err(_) => {
+                let ios_client = json!({
+                    "clientName": "IOS",
+                    "clientVersion": "20.10.4",
+                    "deviceMake": "Apple",
+                    "deviceModel": "iPhone16,2",
+                    "osName": "iPhone",
+                    "osVersion": "18.3.2.22D82",
+                    "hl": "en",
+                    "gl": "ID"
+                });
+                self.try_resolve_video_with_client(
+                    video_id,
+                    ios_client,
+                    IOS_UA,
+                    &[
+                        ("X-YouTube-Client-Name", "5"),
+                        ("X-YouTube-Client-Version", "20.10.4"),
+                    ],
+                )
+                .await?
+            }
+        };
+
+        {
+            let mut guard = self.video_cache.write().await;
+            guard.insert(video_id.to_string(), resolved.clone());
+        }
+
+        Ok(resolved)
     }
 }

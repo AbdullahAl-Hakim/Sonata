@@ -76,14 +76,30 @@ import { SettingsModal } from './src/components/SettingsModal';
 import { AiAssistantModal } from './src/components/AiAssistantModal';
 import { OfflinePlaylistModal } from './src/components/OfflinePlaylistModal';
 import { ConnectModal } from './src/components/ConnectModal';
-import { EqualizerModal } from './src/components/EqualizerModal';
+import { EqualizerModal, type EqualizerTarget } from './src/components/EqualizerModal';
+import {
+  applyLocalEqualizer,
+  DEFAULT_LOCAL_EQ,
+  initLocalEqualizer,
+  LOCAL_EQ_PRESET_BANDS,
+  openAndroidSystemEqualizer,
+  type LocalEqualizerState,
+} from './src/localEqualizer';
+import { ShortsScreen } from './src/components/ShortsScreen';
+import {
+  NowPlayingCanvasBackdrop,
+  NowPlayingVideoStage,
+  VisualModeSwitch,
+  useMatchedVideo,
+  type MobileVisualMode,
+} from './src/components/NowPlayingVideoCanvas';
 
 const ANDROID_TOP_INSET =
   Platform.OS === 'android' ? (RNStatusBar.currentHeight ?? 32) : 0;
 
 const DOWNLOAD_DIR = `${FileSystem.documentDirectory ?? ''}sonata_downloads/`;
 
-type TabKey = 'home' | 'search' | 'offline' | 'library';
+type TabKey = 'home' | 'shorts' | 'search' | 'offline' | 'library';
 type NowPlayingView = 'cover' | 'lyrics' | 'queue';
 type NavEntry =
   | { kind: 'tab'; tab: TabKey }
@@ -187,6 +203,7 @@ export default function App() {
   // Fullscreen Now Playing modal
   const [nowPlayingOpen, setNowPlayingOpen] = useState(false);
   const [nowView, setNowView] = useState<NowPlayingView>('cover');
+  const [visualMode, setVisualMode] = useState<MobileVisualMode>('cover');
   const [lyrics, setLyrics] = useState<string | null>(null);
   const [lyricsLoading, setLyricsLoading] = useState(false);
   const [, setSleepTick] = useState(0);
@@ -202,6 +219,8 @@ export default function App() {
   const [remotePlayback, setRemotePlayback] =
     useState<PlaybackSnapshot | null>(null);
   const [remoteEq, setRemoteEq] = useState<EqualizerState | null>(null);
+  const [localEq, setLocalEq] = useState<LocalEqualizerState>(DEFAULT_LOCAL_EQ);
+  const [eqTarget, setEqTarget] = useState<EqualizerTarget>('local');
   const [eqModalOpen, setEqModalOpen] = useState(false);
   const [lastSyncedAt, setLastSyncedAt] = useState<number | null>(null);
   const connectWsRef = useRef<WebSocket | null>(null);
@@ -235,7 +254,54 @@ export default function App() {
         setMobileDeviceId(id);
       })
       .catch(() => {});
+    initLocalEqualizer()
+      .then((st) => setLocalEq(st))
+      .catch(() => {});
   }, []);
+
+  function openEqualizerModal(preferred?: EqualizerTarget) {
+    const canRemote = Boolean(connectOnline && remoteEq?.available);
+    if (preferred === 'remote' && canRemote) {
+      setEqTarget('remote');
+    } else if (preferred === 'local') {
+      setEqTarget('local');
+    } else {
+      setEqTarget(isRemoteDesktopActive && canRemote ? 'remote' : 'local');
+    }
+    setEqModalOpen(true);
+  }
+
+  function handleLocalEqSetBand(band: number, value: number) {
+    const idx = band - 1;
+    if (idx < 0 || idx >= 10) return;
+    setLocalEq((prev) => {
+      const nextBands = [...prev.bands];
+      nextBands[idx] = value;
+      const nextEnabled = true;
+      void applyLocalEqualizer(nextBands, 'Custom', nextEnabled);
+      return { ...prev, bands: nextBands, preset: 'Custom', enabled: nextEnabled };
+    });
+  }
+
+  function handleLocalEqSelectPreset(preset: string) {
+    const curve = LOCAL_EQ_PRESET_BANDS[preset] ?? LOCAL_EQ_PRESET_BANDS.Flat;
+    const nextEnabled = preset !== 'Flat' ? true : localEq.enabled;
+    setLocalEq((prev) => ({
+      ...prev,
+      bands: [...curve],
+      preset,
+      enabled: nextEnabled,
+    }));
+    void applyLocalEqualizer(curve, preset, nextEnabled);
+  }
+
+  function handleToggleLocalEqEnabled() {
+    setLocalEq((prev) => {
+      const nextEnabled = !prev.enabled;
+      void applyLocalEqualizer(prev.bands, prev.preset, nextEnabled);
+      return { ...prev, enabled: nextEnabled };
+    });
+  }
 
   function sendConnectMsg(msg: ConnectMessage) {
     const ws = connectWsRef.current;
@@ -556,6 +622,41 @@ export default function App() {
           ? playerSnap.restoredPositionSec
           : progress.position || 0,
       );
+
+  const isShortsFocused =
+    tab === 'shorts' && !activeAlbum && !activeArtist && !nowPlayingOpen;
+
+  // Pause main TrackPlayer when user enters Shorts tab so audio never overlaps
+  useEffect(() => {
+    if (isShortsFocused) {
+      TrackPlayer.pause().catch(() => {});
+    }
+  }, [isShortsFocused]);
+
+  const shortsSeeds = useMemo(() => {
+    const out: string[] = [];
+    for (const a of savedArtists) {
+      if (a.name && !out.includes(a.name)) out.push(a.name);
+      if (out.length >= 3) break;
+    }
+    for (const t of likedTracks) {
+      const a = t.artists[0];
+      if (a && !out.includes(a)) out.push(a);
+      if (out.length >= 3) break;
+    }
+    for (const t of recentlyPlayed) {
+      const a = t.artists[0];
+      if (a && !out.includes(a)) out.push(a);
+      if (out.length >= 3) break;
+    }
+    return out;
+  }, [savedArtists, likedTracks, recentlyPlayed]);
+
+  const matchedVideo = useMatchedVideo(
+    api,
+    currentTrack ?? null,
+    nowPlayingOpen && nowView === 'cover' && visualMode !== 'cover',
+  );
   const durationSec = isRemoteDesktopActive
     ? Math.floor(
         remotePlayback?.durationSec || remoteTrack?.durationSeconds || 0,
@@ -1702,60 +1803,57 @@ export default function App() {
   return (
     <SafeAreaView style={styles.container}>
       <StatusBar
-        style={theme.isLight ? 'dark' : 'light'}
-        backgroundColor={theme.headerBg}
+        style={isShortsFocused ? 'light' : theme.isLight ? 'dark' : 'light'}
+        backgroundColor={isShortsFocused ? 'transparent' : theme.headerBg}
+        translucent
       />
 
-      {/* Top Header */}
-      <View style={styles.header}>
-        <View style={styles.brandRow}>
-          <Image
-            source={require('./assets/sonata-logo-nobg.png')}
-            style={styles.brandLogo}
-            resizeMode="contain"
-          />
-          <Text style={styles.brand}>Sonata</Text>
-        </View>
+      {/* Top Header (hidden during Shorts for full-screen immersion) */}
+      {!isShortsFocused && (
+        <View style={styles.header}>
+          <View style={styles.brandRow}>
+            <Image
+              source={require('./assets/sonata-logo-nobg.png')}
+              style={styles.brandLogo}
+              resizeMode="contain"
+            />
+            <Text style={styles.brand}>Sonata</Text>
+          </View>
 
-        <View style={styles.headerActions}>
-          <TouchableOpacity
-            style={styles.headerIconBtn}
-            onPress={() => setConnectOpen(true)}
-          >
-            <Ionicons
-              name={isRemoteDesktopActive ? 'laptop-outline' : 'wifi'}
-              size={19}
-              color={connectOnline ? '#10b981' : theme.textSecondary}
-            />
-          </TouchableOpacity>
-          <TouchableOpacity
-            style={styles.headerIconBtn}
-            onPress={() => setAiModalOpen(true)}
-          >
-            <Ionicons
-              name="sparkles-outline"
-              size={19}
-              color={theme.accent}
-            />
-          </TouchableOpacity>
-          <TouchableOpacity
-            style={styles.headerIconBtn}
-            onPress={() => navigateToTab('search')}
-          >
-            <Ionicons name="search" size={20} color={theme.textSecondary} />
-          </TouchableOpacity>
-          <TouchableOpacity
-            style={styles.headerIconBtn}
-            onPress={() => setSettingsOpen(true)}
-          >
-            <Ionicons
-              name="settings-outline"
-              size={20}
-              color={theme.textSecondary}
-            />
-          </TouchableOpacity>
+          <View style={styles.headerActions}>
+            <TouchableOpacity
+              style={styles.headerIconBtn}
+              onPress={() => setConnectOpen(true)}
+            >
+              <Ionicons
+                name={isRemoteDesktopActive ? 'laptop-outline' : 'wifi'}
+                size={19}
+                color={connectOnline ? '#10b981' : theme.textSecondary}
+              />
+            </TouchableOpacity>
+            <TouchableOpacity
+              style={styles.headerIconBtn}
+              onPress={() => setAiModalOpen(true)}
+            >
+              <Ionicons
+                name="sparkles-outline"
+                size={19}
+                color={theme.accent}
+              />
+            </TouchableOpacity>
+            <TouchableOpacity
+              style={styles.headerIconBtn}
+              onPress={() => setSettingsOpen(true)}
+            >
+              <Ionicons
+                name="settings-outline"
+                size={20}
+                color={theme.textSecondary}
+              />
+            </TouchableOpacity>
+          </View>
         </View>
-      </View>
+      )}
 
       {displayError ? (
         <View style={styles.errorBanner}>
@@ -1995,6 +2093,28 @@ export default function App() {
               </>
             )}
           </ScrollView>
+        ) : tab === 'shorts' ? (
+          <ShortsScreen
+            api={api}
+            theme={theme}
+            isFocused={isShortsFocused}
+            topInset={ANDROID_TOP_INSET}
+            seeds={shortsSeeds}
+            likedIds={likedIds}
+            onToggleLike={toggleLike}
+            onAddToPlaylist={(tr) =>
+              setPlaylistModalState({ visible: true, track: tr })
+            }
+            onPlayFullTrack={(tr) => {
+              playFromList([tr], 0);
+              setVisualMode('video');
+              setNowView('cover');
+              setNowPlayingOpen(true);
+            }}
+            onOpenArtist={(artistName) => openArtistByName(artistName)}
+            dTitle={dTitle}
+            dArtists={dArtists}
+          />
         ) : tab === 'home' ? (
           <ScrollView
             contentContainerStyle={styles.scrollContent}
@@ -2284,6 +2404,13 @@ export default function App() {
         ) : tab === 'offline' ? (
           <View style={{ flex: 1 }}>
             <View style={{ paddingHorizontal: 14, paddingTop: 14, paddingBottom: 4 }}>
+              <TouchableOpacity
+                style={styles.backBtn}
+                onPress={() => navigateToTab('library')}
+              >
+                <Ionicons name="arrow-back" size={18} color={theme.accent} />
+                <Text style={styles.backBtnTxt}>Koleksi</Text>
+              </TouchableOpacity>
               <Text style={styles.sectionTitle}>
                 Unduhan Offline ({downloadedList.length})
               </Text>
@@ -2610,6 +2737,46 @@ export default function App() {
               />
             </TouchableOpacity>
 
+            {/* Offline Downloads Shortcut Card (consolidated inside Koleksi) */}
+            <TouchableOpacity
+              style={[styles.libraryCard, { marginTop: 10 }]}
+              activeOpacity={0.8}
+              onPress={() => navigateToTab('offline')}
+            >
+              <View style={[styles.libraryIconBox, { backgroundColor: theme.surfaceAlt }]}>
+                <Ionicons name="cloud-download" size={23} color={theme.accent} />
+              </View>
+              <View style={{ flex: 1 }}>
+                <Text style={styles.title}>Unduhan Offline</Text>
+                <Text style={styles.artist}>
+                  {downloadedList.length > 0
+                    ? `${downloadedList.length} lagu tersimpan`
+                    : 'Belum ada unduhan'}
+                </Text>
+              </View>
+              {downloadedList.length > 0 && (
+                <TouchableOpacity
+                  style={styles.cardShuffleBtn}
+                  activeOpacity={0.75}
+                  onPress={(e) => {
+                    e.stopPropagation();
+                    playFromList(
+                      downloadedList.map((d) => d.track),
+                      0,
+                      { shuffleNow: true },
+                    );
+                  }}
+                >
+                  <Ionicons name="shuffle" size={18} color={theme.accent} />
+                </TouchableOpacity>
+              )}
+              <Ionicons
+                name="chevron-forward"
+                size={18}
+                color={theme.textMuted}
+              />
+            </TouchableOpacity>
+
             {/* Favorite Artists Section */}
             {savedArtists.length > 0 && (
               <View style={{ marginTop: 14, marginBottom: 4 }}>
@@ -2737,7 +2904,7 @@ export default function App() {
       ) : null}
 
       {/* Mini Player */}
-      {currentTrack ? (
+      {currentTrack && !isShortsFocused ? (
         <TouchableOpacity
           style={styles.miniPlayer}
           activeOpacity={0.92}
@@ -2811,7 +2978,7 @@ export default function App() {
         </TouchableOpacity>
       ) : null}
 
-      {/* Bottom Tab Navigation */}
+      {/* Bottom Tab Navigation (4 spacious tabs) */}
       <View style={styles.tabBar}>
         {(
           [
@@ -2822,19 +2989,16 @@ export default function App() {
               iconOff: 'home-outline',
             },
             {
+              key: 'shorts',
+              label: 'Shorts',
+              icon: 'film',
+              iconOff: 'film-outline',
+            },
+            {
               key: 'search',
               label: 'Cari',
               icon: 'search',
               iconOff: 'search-outline',
-            },
-            {
-              key: 'offline',
-              label:
-                downloadedList.length > 0
-                  ? `Unduhan (${downloadedList.length})`
-                  : 'Unduhan',
-              icon: 'cloud-download',
-              iconOff: 'cloud-download-outline',
             },
             {
               key: 'library',
@@ -2844,7 +3008,10 @@ export default function App() {
             },
           ] as const
         ).map((item) => {
-          const isActive = tab === item.key && !activeAlbum && !activeArtist;
+          const isActive =
+            (tab === item.key || (item.key === 'library' && tab === 'offline')) &&
+            !activeAlbum &&
+            !activeArtist;
           return (
             <TouchableOpacity
               key={item.key}
@@ -2879,7 +3046,22 @@ export default function App() {
         }}
       >
         {currentTrack && (
-          <SafeAreaView style={styles.modalContainer}>
+          <View style={{ flex: 1, backgroundColor: theme.bg }}>
+            {nowView === 'cover' && visualMode === 'canvas' && (
+              <NowPlayingCanvasBackdrop
+                track={currentTrack}
+                videoSource={matchedVideo.videoSource}
+                isPlaying={isPlaying}
+                canvasStartMs={matchedVideo.canvasStartMs}
+              />
+            )}
+            <SafeAreaView
+              style={[
+                styles.modalContainer,
+                nowView === 'cover' &&
+                  visualMode === 'canvas' && { backgroundColor: 'transparent' },
+              ]}
+            >
             <View style={styles.modalHeader}>
               <TouchableOpacity
                 style={styles.modalIconBtn}
@@ -3075,10 +3257,29 @@ export default function App() {
               </View>
             ) : (
               <View style={styles.nowBody}>
-                <Image
-                  source={{ uri: currentTrack.thumbnail }}
-                  style={styles.nowCover}
+                <VisualModeSwitch
+                  mode={visualMode}
+                  onChange={setVisualMode}
+                  theme={theme}
                 />
+                {visualMode === 'cover' ? (
+                  <Image
+                    source={{ uri: currentTrack.thumbnail }}
+                    style={styles.nowCover}
+                  />
+                ) : visualMode === 'video' ? (
+                  <NowPlayingVideoStage
+                    track={currentTrack}
+                    videoSource={matchedVideo.videoSource}
+                    loading={matchedVideo.loading}
+                    hasVideo={matchedVideo.hasVideo}
+                    isPlaying={isPlaying}
+                    positionSec={positionSec}
+                    theme={theme}
+                  />
+                ) : (
+                  <View style={{ flex: 1 }} />
+                )}
                 <View style={styles.nowMetaRow}>
                   <View style={{ flex: 1 }}>
                     <Text style={styles.nowTitle} numberOfLines={2}>
@@ -3300,40 +3501,17 @@ export default function App() {
                   </Text>
                 </TouchableOpacity>
 
-                {connectOnline && remoteEq?.available && (
-                  <TouchableOpacity
-                    style={styles.bottomActionPill}
-                    onPress={() => setEqModalOpen(true)}
-                  >
-                    <Ionicons
-                      name="options-outline"
-                      size={18}
-                      color={
-                        remoteEq.preset !== 'Flat'
-                          ? theme.accent
-                          : theme.textSecondary
-                      }
-                    />
-                    <Text
-                      style={[
-                        styles.bottomActionTxt,
-                        remoteEq.preset !== 'Flat' && { color: theme.accent },
-                      ]}
-                    >
-                      EQ
-                    </Text>
-                  </TouchableOpacity>
-                )}
-
                 <TouchableOpacity
                   style={styles.bottomActionPill}
-                  onPress={() => setSleepModalOpen(true)}
+                  onPress={() => openEqualizerModal()}
                 >
                   <Ionicons
-                    name="moon-outline"
-                    size={17}
+                    name="options-outline"
+                    size={18}
                     color={
-                      playerSnap.sleepTimerMode !== 'off'
+                      (isRemoteDesktopActive
+                        ? remoteEq?.preset && remoteEq.preset !== 'Flat'
+                        : localEq.enabled && localEq.preset !== 'Flat')
                         ? theme.accent
                         : theme.textSecondary
                     }
@@ -3341,12 +3519,14 @@ export default function App() {
                   <Text
                     style={[
                       styles.bottomActionTxt,
-                      playerSnap.sleepTimerMode !== 'off' && {
+                      (isRemoteDesktopActive
+                        ? remoteEq?.preset && remoteEq.preset !== 'Flat'
+                        : localEq.enabled && localEq.preset !== 'Flat') && {
                         color: theme.accent,
                       },
                     ]}
                   >
-                    {sleepBadge || 'Timer'}
+                    EQ
                   </Text>
                 </TouchableOpacity>
 
@@ -3394,7 +3574,8 @@ export default function App() {
                 <Text style={styles.toastTxt}>{toast}</Text>
               </View>
             ) : null}
-          </SafeAreaView>
+            </SafeAreaView>
+          </View>
         )}
       </Modal>
 
@@ -3466,6 +3647,8 @@ export default function App() {
         onToggleLike={toggleLike}
         onDownload={(tr) => downloadTrack(tr)}
         onViewArtist={(artistName) => openArtistByName(artistName)}
+        sleepBadge={sleepBadge || undefined}
+        onOpenSleepTimer={() => setSleepModalOpen(true)}
         onRemoveFromPlaylist={(tr) => {
           if (actionTrack?.playlistId) {
             removeTrackFromPlaylist(actionTrack.playlistId, tr.videoId);
@@ -3565,7 +3748,7 @@ export default function App() {
         lastSyncedAt={lastSyncedAt}
         eqAvailable={Boolean(remoteEq?.available)}
         eqPreset={remoteEq?.preset}
-        onOpenEqualizer={() => setEqModalOpen(true)}
+        onOpenEqualizer={() => openEqualizerModal('remote')}
         onClose={() => setConnectOpen(false)}
         onSavePairing={(info) => {
           setConnectPairing(info);
@@ -3683,11 +3866,27 @@ export default function App() {
       <EqualizerModal
         visible={eqModalOpen}
         theme={theme}
+        target={eqTarget}
+        onChangeTarget={setEqTarget}
+        remoteAvailable={Boolean(connectOnline && remoteEq?.available)}
         connected={connectOnline}
-        eqState={remoteEq}
+        eqState={eqTarget === 'remote' ? remoteEq : localEq}
+        localEnabled={localEq.enabled}
+        localEngine={localEq.engine}
+        onToggleLocalEnabled={handleToggleLocalEqEnabled}
+        onOpenSystemEq={async () => {
+          const opened = await openAndroidSystemEqualizer();
+          if (!opened) {
+            showToast('Panel EQ sistem tidak tersedia di perangkat ini');
+          }
+        }}
         onClose={() => setEqModalOpen(false)}
-        onSetBand={sendEqSetBand}
-        onSelectPreset={sendEqPreset}
+        onSetBand={
+          eqTarget === 'remote' ? sendEqSetBand : handleLocalEqSetBand
+        }
+        onSelectPreset={
+          eqTarget === 'remote' ? sendEqPreset : handleLocalEqSelectPreset
+        }
         onApply={sendEqApply}
         onRefresh={sendEqRefresh}
       />

@@ -9,8 +9,10 @@ import type {
   OfflineTrackEntry,
   RecommendationsResponse,
   SearchResponse,
+  ShortsFeedResponse,
   StreamInfo,
   Track,
+  VideoMatchResponse,
 } from './types';
 
 export class MusicApiClient {
@@ -107,6 +109,59 @@ export class MusicApiClient {
    */
   getAudioUrl(videoId: string): string {
     return `${this.baseUrl}/api/audio/${encodeURIComponent(videoId)}`;
+  }
+
+  /**
+   * Fast Range-proxied audio endpoint for Shorts clips (instant start without
+   * waiting to download the full track).
+   */
+  getShortsAudioUrl(videoId: string): string {
+    return `${this.baseUrl}/api/shorts-audio/${encodeURIComponent(videoId)}`;
+  }
+
+  /**
+   * Proxied video-only H.264 MP4 endpoint with HTTP Range support
+   * for Shorts feed and Now Playing Video/Canvas modes.
+   */
+  getVideoUrl(videoId: string): string {
+    return `${this.baseUrl}/api/video/${encodeURIComponent(videoId)}`;
+  }
+
+  async getShortsFeed(
+    seeds: string[] = [],
+    limit = 20,
+    genre = 'foryou',
+    excludeIds: string[] = [],
+    signal?: AbortSignal,
+  ): Promise<ShortsFeedResponse> {
+    const params = new URLSearchParams({
+      limit: String(limit),
+      genre,
+    });
+    if (seeds.length > 0) {
+      params.set('seeds', seeds.join(','));
+    }
+    if (excludeIds.length > 0) {
+      params.set('exclude', excludeIds.slice(-60).join(','));
+    }
+    return this.getJson<ShortsFeedResponse>(`/api/shorts?${params.toString()}`, signal);
+  }
+
+  async matchMusicVideo(
+    videoId: string,
+    title: string,
+    artist: string,
+    signal?: AbortSignal,
+  ): Promise<VideoMatchResponse> {
+    const params = new URLSearchParams({
+      videoId,
+      title,
+      artist,
+    });
+    return this.getJson<VideoMatchResponse>(
+      `/api/video-match?${params.toString()}`,
+      signal,
+    );
   }
 
   async searchArtists(

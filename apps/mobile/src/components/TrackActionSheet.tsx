@@ -26,6 +26,8 @@ interface TrackActionSheetProps {
   onDownload: (track: Track) => void;
   onViewArtist?: (artistName: string) => void;
   onRemoveFromPlaylist?: (track: Track) => void;
+  sleepBadge?: string;
+  onOpenSleepTimer?: () => void;
 }
 
 export function TrackActionSheet({
@@ -42,6 +44,8 @@ export function TrackActionSheet({
   onDownload,
   onViewArtist,
   onRemoveFromPlaylist,
+  sleepBadge,
+  onOpenSleepTimer,
 }: TrackActionSheetProps) {
   if (!track) return null;
 
@@ -111,6 +115,19 @@ export function TrackActionSheet({
       onPress: () => {
         onClose();
         onViewArtist(primaryArtist);
+      },
+    });
+  }
+
+  if (onOpenSleepTimer) {
+    actions.push({
+      key: 'sleep_timer',
+      icon: 'moon-outline',
+      label: sleepBadge ? `Sleep Timer (${sleepBadge})` : 'Sleep Timer',
+      color: sleepBadge ? theme.accent : undefined,
+      onPress: () => {
+        onClose();
+        onOpenSleepTimer();
       },
     });
   }

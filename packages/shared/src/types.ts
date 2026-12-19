@@ -97,3 +97,55 @@ export interface OfflineTrackEntry {
 export interface OfflineListResponse {
   tracks: OfflineTrackEntry[];
 }
+
+export interface ShortClip extends Track {
+  clipStartSeconds: number;
+  clipDurationSeconds: number;
+  viewsText?: string | null;
+}
+
+export interface ShortsFeedResponse {
+  clips: ShortClip[];
+}
+
+export interface VideoMatchResponse {
+  sourceVideoId: string;
+  matchedVideoId: string | null;
+  title?: string | null;
+  durationSeconds?: number | null;
+  hasVideo: boolean;
+}
+
+export type ShortsGenreId =
+  | 'foryou'
+  | 'indo'
+  | 'pop'
+  | 'hiphop'
+  | 'rnb'
+  | 'rock'
+  | 'indie'
+  | 'kpop'
+  | 'jpop'
+  | 'edm'
+  | 'lofi'
+  | 'acoustic';
+
+export interface ShortsGenreOption {
+  id: ShortsGenreId;
+  label: string;
+}
+
+export const SHORTS_GENRES: ShortsGenreOption[] = [
+  { id: 'foryou', label: 'Untukmu' },
+  { id: 'indo', label: 'Indo' },
+  { id: 'pop', label: 'Pop' },
+  { id: 'hiphop', label: 'Hip-Hop' },
+  { id: 'rnb', label: 'R&B' },
+  { id: 'rock', label: 'Rock' },
+  { id: 'indie', label: 'Indie' },
+  { id: 'kpop', label: 'K-Pop' },
+  { id: 'jpop', label: 'J-Pop' },
+  { id: 'edm', label: 'EDM' },
+  { id: 'lofi', label: 'Jazz & Lo-Fi' },
+  { id: 'acoustic', label: 'Galau' },
+];

@@ -1704,3 +1704,207 @@ textarea {
   color: var(--text-primary);
   word-break: break-all;
 }
+
+/* ===== Now Playing Visual (Cover / Canvas / Video) ===== */
+.now-visual-wrap {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.visual-mode-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.visual-mode-pills {
+  display: inline-flex;
+  padding: 3px;
+  border-radius: 10px;
+  background: var(--bg-canvas);
+  border: 1px solid var(--border);
+  gap: 2px;
+}
+
+.visual-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 5px 9px;
+  border-radius: 7px;
+  border: none;
+  background: transparent;
+  color: var(--text-muted);
+  font-size: 0.74rem;
+  font-weight: 600;
+  cursor: pointer;
+  transition: background 0.15s ease, color 0.15s ease;
+}
+
+.visual-pill:hover {
+  color: var(--text-primary);
+}
+
+.visual-pill.active {
+  background: var(--accent);
+  color: var(--accent-contrast, #0b0b0d);
+}
+
+.now-canvas-stage {
+  position: relative;
+  width: 100%;
+  aspect-ratio: 9 / 13;
+  border-radius: 12px;
+  overflow: hidden;
+  background: #0a0a0d;
+  border: 1px solid var(--border);
+}
+
+.now-canvas-fallback,
+.now-canvas-video {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+}
+
+.now-canvas-fallback.ken-burns {
+  animation: sonataKenBurns 14s ease-in-out infinite alternate;
+}
+
+@keyframes sonataKenBurns {
+  0% { transform: scale(1) translate(0, 0); }
+  100% { transform: scale(1.14) translate(-2%, -2%); }
+}
+
+.now-canvas-video {
+  opacity: 0;
+  transition: opacity 0.35s ease;
+}
+
+.now-canvas-video.ready {
+  opacity: 1;
+}
+
+.now-canvas-scrim {
+  position: absolute;
+  inset: 0;
+  background: linear-gradient(to top, rgba(0, 0, 0, 0.55) 0%, transparent 45%);
+  pointer-events: none;
+}
+
+.now-canvas-badge {
+  position: absolute;
+  left: 10px;
+  bottom: 10px;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 4px 9px;
+  border-radius: 999px;
+  background: rgba(0, 0, 0, 0.58);
+  backdrop-filter: blur(8px);
+  color: #fff;
+  font-size: 0.7rem;
+  font-weight: 600;
+}
+
+.now-video-stage {
+  position: relative;
+  width: 100%;
+  aspect-ratio: 16 / 9;
+  border-radius: 12px;
+  overflow: hidden;
+  background: #050507;
+  border: 1px solid var(--border);
+}
+
+.now-video-poster,
+.now-video-el {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+}
+
+.now-video-el {
+  object-fit: contain;
+  background: #000;
+  opacity: 0;
+  transition: opacity 0.25s ease;
+}
+
+.now-video-el.ready {
+  opacity: 1;
+}
+
+.now-video-status {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  background: rgba(0, 0, 0, 0.56);
+  color: #fff;
+  font-size: 0.78rem;
+  font-weight: 600;
+}
+
+.video-modal-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 90;
+  background: rgba(0, 0, 0, 0.78);
+  backdrop-filter: blur(12px);
+  display: grid;
+  place-items: center;
+  padding: 24px;
+}
+
+.video-modal-card {
+  width: min(920px, 92vw);
+  background: var(--bg-elevated);
+  border: 1px solid var(--border-strong);
+  border-radius: 16px;
+  padding: 16px;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  box-shadow: 0 24px 64px rgba(0, 0, 0, 0.7);
+}
+
+.video-modal-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.video-modal-stage {
+  width: 100%;
+  aspect-ratio: 16 / 9;
+  border-radius: 12px;
+  overflow: hidden;
+  background: #000;
+  display: grid;
+  place-items: center;
+}
+
+.video-modal-stage.is-canvas {
+  max-height: 74vh;
+  aspect-ratio: 9 / 16;
+  margin: 0 auto;
+  width: auto;
+}
+
+.video-modal-player {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+}

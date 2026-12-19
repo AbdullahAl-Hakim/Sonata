@@ -61,6 +61,7 @@ import {
   X,
 } from 'lucide-react';
 import sonataLogo from './assets/sonata-logo-nobg.png';
+import { NowPlayingVisual, type VisualMode } from './components/NowPlayingVisual';
 import {
   SONATA_THEMES,
   applyThemeToDocument,
@@ -213,6 +214,7 @@ export function App() {
   const [libExpanded, setLibExpanded] = useState(true);
   const [rightOpen, setRightOpen] = useState(true);
   const [rightMode, setRightMode] = useState<RightMode>('now');
+  const [visualMode, setVisualMode] = useState<VisualMode>('cover');
   const [filterTab, setFilterTab] = useState<FilterTab>('all');
 
   // Search & history
@@ -2971,10 +2973,15 @@ export function App() {
             {rightMode === 'now' &&
               (currentTrack ? (
                 <>
-                  <img
-                    className="now-art"
-                    src={currentTrack.thumbnail}
-                    alt={currentTrack.title}
+                  <NowPlayingVisual
+                    api={api}
+                    track={currentTrack}
+                    audioRef={audioRef}
+                    isPlaying={isPlaying}
+                    mode={visualMode}
+                    onModeChange={setVisualMode}
+                    loc={loc}
+                    locArtists={locArtists}
                   />
                   <div className="now-row">
                     <div style={{ minWidth: 0 }}>

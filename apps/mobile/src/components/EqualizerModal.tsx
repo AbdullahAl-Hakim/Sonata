@@ -15,11 +15,20 @@ import {
 } from '@music-app/shared';
 import type { SonataTheme } from '../themes';
 
+export type EqualizerTarget = 'local' | 'remote';
+
 interface EqualizerModalProps {
   visible: boolean;
   theme: SonataTheme;
+  target: EqualizerTarget;
+  onChangeTarget: (t: EqualizerTarget) => void;
+  remoteAvailable: boolean;
   connected: boolean;
   eqState: EqualizerState | null;
+  localEnabled?: boolean;
+  localEngine?: string;
+  onToggleLocalEnabled?: () => void;
+  onOpenSystemEq?: () => void;
   onClose: () => void;
   onSetBand: (band: number, value: number, apply?: boolean) => void;
   onSelectPreset: (preset: string) => void;
@@ -186,8 +195,15 @@ const sliderStyles = StyleSheet.create({
 export function EqualizerModal({
   visible,
   theme,
+  target,
+  onChangeTarget,
+  remoteAvailable,
   connected,
   eqState,
+  localEnabled = true,
+  localEngine,
+  onToggleLocalEnabled,
+  onOpenSystemEq,
   onClose,
   onSetBand,
   onSelectPreset,
@@ -208,10 +224,10 @@ export function EqualizerModal({
   }, [eqState]);
 
   useEffect(() => {
-    if (visible && connected) {
+    if (visible && target === 'remote' && connected) {
       onRefresh();
     }
-  }, [visible, connected]);
+  }, [visible, target, connected]);
 
   const handleLocalChange = (index: number, val: number) => {
     setLocalBands((prev) => {
@@ -234,23 +250,94 @@ export function EqualizerModal({
           <View style={styles.head}>
             <View style={styles.titleRow}>
               <Ionicons name="options-outline" size={20} color={theme.accent} />
-              <Text style={styles.title}>Equalizer Laptop</Text>
+              <Text style={styles.title}>
+                {target === 'remote' ? 'Equalizer Laptop' : 'Equalizer HP'}
+              </Text>
               <View style={styles.presetPill}>
                 <Text style={styles.presetPillTxt}>{localPreset}</Text>
               </View>
             </View>
             <View style={styles.headRight}>
-              <TouchableOpacity onPress={onRefresh} style={styles.iconBtn}>
-                <Ionicons name="refresh" size={18} color={theme.textSecondary} />
-              </TouchableOpacity>
+              {target === 'local' && onToggleLocalEnabled && (
+                <TouchableOpacity
+                  onPress={onToggleLocalEnabled}
+                  style={[
+                    styles.enablePill,
+                    localEnabled && styles.enablePillActive,
+                  ]}
+                >
+                  <Text
+                    style={[
+                      styles.enablePillTxt,
+                      localEnabled && { color: theme.onAccent },
+                    ]}
+                  >
+                    {localEnabled ? 'Aktif' : 'Mati'}
+                  </Text>
+                </TouchableOpacity>
+              )}
+              {target === 'remote' && (
+                <TouchableOpacity onPress={onRefresh} style={styles.iconBtn}>
+                  <Ionicons name="refresh" size={18} color={theme.textSecondary} />
+                </TouchableOpacity>
+              )}
               <TouchableOpacity onPress={onClose} style={styles.iconBtn}>
                 <Ionicons name="close" size={20} color={theme.textSecondary} />
               </TouchableOpacity>
             </View>
           </View>
 
+          {remoteAvailable && (
+            <View style={styles.targetSwitch}>
+              <TouchableOpacity
+                style={[
+                  styles.targetBtn,
+                  target === 'local' && styles.targetBtnActive,
+                ]}
+                onPress={() => onChangeTarget('local')}
+              >
+                <Ionicons
+                  name="phone-portrait-outline"
+                  size={14}
+                  color={target === 'local' ? theme.onAccent : theme.textSecondary}
+                />
+                <Text
+                  style={[
+                    styles.targetBtnTxt,
+                    target === 'local' && { color: theme.onAccent },
+                  ]}
+                >
+                  HP Ini
+                </Text>
+              </TouchableOpacity>
+              <TouchableOpacity
+                style={[
+                  styles.targetBtn,
+                  target === 'remote' && styles.targetBtnActive,
+                ]}
+                onPress={() => onChangeTarget('remote')}
+              >
+                <Ionicons
+                  name="laptop-outline"
+                  size={14}
+                  color={target === 'remote' ? theme.onAccent : theme.textSecondary}
+                />
+                <Text
+                  style={[
+                    styles.targetBtnTxt,
+                    target === 'remote' && { color: theme.onAccent },
+                  ]}
+                >
+                  Laptop
+                </Text>
+              </TouchableOpacity>
+            </View>
+          )}
+
           <Text style={styles.subtitle}>
-            Sinkron langsung dengan EasyEffects & widget Equalizer di Laptop (-12 dB s/d +12 dB).
+            {target === 'remote'
+              ? 'Sinkron langsung dengan EasyEffects & widget Equalizer di Laptop (-12 dB s/d +12 dB).'
+              : `Equalizer 10-band native Android (${localEngine || 'DSP'}) real-time dengan anti-clipping (-12 dB s/d +12 dB).`}
           </Text>
 
           <View style={styles.slidersRow}>
@@ -294,10 +381,17 @@ export function EqualizerModal({
             })}
           </View>
 
-          {eqState?.pending && (
+          {target === 'remote' && eqState?.pending && (
             <TouchableOpacity style={styles.applyBtn} onPress={onApply}>
               <Ionicons name="checkmark-circle-outline" size={18} color={theme.onAccent} />
               <Text style={styles.applyBtnTxt}>Terapkan ke EasyEffects</Text>
+            </TouchableOpacity>
+          )}
+
+          {target === 'local' && onOpenSystemEq && (
+            <TouchableOpacity style={styles.sysEqBtn} onPress={onOpenSystemEq}>
+              <Ionicons name="hardware-chip-outline" size={16} color={theme.textSecondary} />
+              <Text style={styles.sysEqTxt}>Buka Panel Efek Audio Sistem</Text>
             </TouchableOpacity>
           )}
         </View>
@@ -362,6 +456,65 @@ function createStyles(theme: SonataTheme) {
       backgroundColor: theme.surfaceAlt,
       alignItems: 'center',
       justifyContent: 'center',
+    },
+    enablePill: {
+      paddingHorizontal: 11,
+      paddingVertical: 6,
+      borderRadius: 999,
+      backgroundColor: theme.surfaceAlt,
+      borderWidth: 1,
+      borderColor: theme.border,
+    },
+    enablePillActive: {
+      backgroundColor: theme.accent,
+      borderColor: theme.accent,
+    },
+    enablePillTxt: {
+      color: theme.textSecondary,
+      fontSize: 12,
+      fontWeight: '700',
+    },
+    targetSwitch: {
+      flexDirection: 'row',
+      gap: 6,
+      marginBottom: 10,
+      backgroundColor: theme.surfaceAlt,
+      padding: 4,
+      borderRadius: 12,
+    },
+    targetBtn: {
+      flex: 1,
+      flexDirection: 'row',
+      alignItems: 'center',
+      justifyContent: 'center',
+      gap: 6,
+      paddingVertical: 7,
+      borderRadius: 9,
+    },
+    targetBtnActive: {
+      backgroundColor: theme.accent,
+    },
+    targetBtnTxt: {
+      color: theme.textSecondary,
+      fontSize: 12,
+      fontWeight: '700',
+    },
+    sysEqBtn: {
+      marginTop: 12,
+      flexDirection: 'row',
+      alignItems: 'center',
+      justifyContent: 'center',
+      gap: 7,
+      paddingVertical: 10,
+      borderRadius: 12,
+      backgroundColor: theme.surfaceAlt,
+      borderWidth: 1,
+      borderColor: theme.border,
+    },
+    sysEqTxt: {
+      color: theme.textSecondary,
+      fontSize: 12,
+      fontWeight: '600',
     },
     subtitle: {
       color: theme.textMuted,

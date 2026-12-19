@@ -1,4 +1,10 @@
-import type { AlbumDetail, AlbumSummary, Track } from '@music-app/shared';
+import type {
+  AlbumDetail,
+  AlbumSummary,
+  ShortClip,
+  Track,
+  VideoMatchResponse,
+} from '@music-app/shared';
 
 export interface ArtistSummary {
   browseId: string;
@@ -61,6 +67,20 @@ const streamCache = new Map<
   string,
   { expiresAt: number; url: string; headers: Record<string, string> }
 >();
+
+const videoStreamCache = new Map<
+  string,
+  {
+    expiresAt: number;
+    url: string;
+    headers: Record<string, string>;
+    width: number;
+    height: number;
+    durationSeconds: number;
+  }
+>();
+
+const videoMatchCache = new Map<string, VideoMatchResponse>();
 
 function pickBestThumb(thumbnails: any[] | undefined): string {
   if (!Array.isArray(thumbnails) || thumbnails.length === 0) return '';
@@ -749,5 +769,411 @@ export class StandaloneMusicClient {
     });
 
     return { url: chosen.url, headers };
+  }
+
+  async resolveVideoStream(videoId: string): Promise<{
+    url: string;
+    headers: Record<string, string>;
+    width: number;
+    height: number;
+    durationSeconds: number;
+  }> {
+    const now = Date.now();
+    const cached = videoStreamCache.get(videoId);
+    if (cached && cached.expiresAt > now) {
+      return {
+        url: cached.url,
+        headers: cached.headers,
+        width: cached.width,
+        height: cached.height,
+        durationSeconds: cached.durationSeconds,
+      };
+    }
+
+    const visitorData = await this.getVisitorData();
+
+    const res = await fetch(PLAYER_URL, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'User-Agent': VISIONOS_UA,
+        Origin: 'https://www.youtube.com',
+        'X-YouTube-Client-Name': '101',
+        'X-YouTube-Client-Version': '1.02',
+        ...(visitorData ? { 'X-Goog-Visitor-Id': visitorData } : {}),
+      },
+      body: JSON.stringify({
+        context: {
+          client: {
+            ...VISIONOS_CLIENT,
+            ...(visitorData ? { visitorData } : {}),
+          },
+        },
+        videoId,
+        contentCheckOk: true,
+        racyCheckOk: true,
+      }),
+    });
+
+    if (!res.ok) {
+      throw new Error(`Gagal memuat stream video (${res.status})`);
+    }
+
+    const json = await res.json();
+    const formats: any[] = json?.streamingData?.adaptiveFormats ?? [];
+    const headers = { 'User-Agent': VISIONOS_UA };
+
+    // Also opportunistic-cache audio stream from the same /player call so Shorts loads 2x faster
+    const mp4Audios = formats
+      .filter(
+        (f) =>
+          typeof f?.mimeType === 'string' &&
+          f.mimeType.startsWith('audio/mp4') &&
+          f.url,
+      )
+      .sort((a, b) => (b.bitrate ?? 0) - (a.bitrate ?? 0));
+    if (mp4Audios[0]?.url) {
+      streamCache.set(videoId, {
+        expiresAt: now + 25 * 60 * 1000,
+        url: mp4Audios[0].url,
+        headers,
+      });
+    }
+
+    // Prefer H.264 (avc1) video/mp4 360p-720p for smooth Android ExoPlayer decoding
+    const avcVideos = formats.filter(
+      (f) =>
+        typeof f?.mimeType === 'string' &&
+        f.mimeType.startsWith('video/mp4') &&
+        f.mimeType.includes('avc1') &&
+        f.url,
+    );
+
+    // Prefer 480p (itag 135) first for fast Shorts startup & seeking, then 360p, then 720p
+    const p480 = avcVideos.find((f) => Number(f?.height ?? 0) === 480);
+    const p360 = avcVideos.find((f) => Number(f?.height ?? 0) === 360);
+    const midRes = avcVideos
+      .filter((f) => {
+        const h = Number(f?.height ?? 0);
+        return h >= 360 && h <= 720;
+      })
+      .sort((a, b) => Number(a?.height ?? 0) - Number(b?.height ?? 0));
+
+    const anyAvc = [...avcVideos].sort(
+      (a, b) => Number(b?.height ?? 0) - Number(a?.height ?? 0),
+    );
+    const anyMp4 = formats.filter(
+      (f) =>
+        typeof f?.mimeType === 'string' &&
+        f.mimeType.startsWith('video/mp4') &&
+        f.url,
+    );
+
+    const chosen = p480 || p360 || midRes[0] || anyAvc[0] || anyMp4[0];
+    if (!chosen?.url) {
+      throw new Error(
+        json?.playabilityStatus?.reason || 'Video stream tidak tersedia',
+      );
+    }
+
+    const width = Number(chosen.width ?? 0);
+    const height = Number(chosen.height ?? 0);
+    const durationSeconds = Number(json?.videoDetails?.lengthSeconds ?? 0) || 180;
+
+    videoStreamCache.set(videoId, {
+      expiresAt: now + 25 * 60 * 1000,
+      url: chosen.url,
+      headers,
+      width,
+      height,
+      durationSeconds,
+    });
+
+    return { url: chosen.url, headers, width, height, durationSeconds };
+  }
+
+  async searchVideos(query: string, limit = 10): Promise<Track[]> {
+    const data = await ytmPost('search', {
+      query,
+      params: 'EgWKAQIQAWoKEAkQChAFEAMQBA%3D%3D',
+    });
+
+    const renderers = collectByKey(data, 'musicResponsiveListItemRenderer');
+    const seen = new Set<string>();
+    const tracks: Track[] = [];
+
+    for (const r of renderers) {
+      const videoId = extractVideoId(r);
+      if (!videoId || seen.has(videoId)) continue;
+      seen.add(videoId);
+
+      const meta = parseFlexColumns(r);
+      const thumbnail = pickBestThumb(
+        r?.thumbnail?.musicThumbnailRenderer?.thumbnail?.thumbnails,
+      );
+
+      const parts = (meta.duration ?? '')
+        .split(':')
+        .map((p) => Number(p))
+        .filter((n) => Number.isFinite(n));
+      const durationSeconds =
+        parts.length === 2
+          ? parts[0] * 60 + parts[1]
+          : parts.length === 3
+            ? parts[0] * 3600 + parts[1] * 60 + parts[2]
+            : null;
+
+      tracks.push({
+        videoId,
+        title: meta.title || 'Untitled',
+        artists: meta.artists,
+        album: meta.album ?? null,
+        albumId: meta.albumId ?? null,
+        duration: meta.duration ?? null,
+        durationSeconds,
+        thumbnail,
+      });
+
+      if (tracks.length >= limit) break;
+    }
+
+    return tracks;
+  }
+
+  async getShortsFeed(
+    seeds: string[] = [],
+    limit = 18,
+    genre = 'foryou',
+    excludeIds: string[] = [],
+  ): Promise<ShortClip[]> {
+    const genreQueries: Record<string, string[]> = {
+      indo: [
+        'Lagu Indonesia hits official music video',
+        'Pop Indonesia terbaru official music video',
+        'Musik Indo viral official music video',
+        'Band Indonesia legendaris official music video',
+        'Penyanyi Indonesia populer official MV',
+        'Indie Indonesia terbaru official music video',
+        'Lagu cinta Indonesia official music video',
+      ],
+      pop: [
+        'Top pop hits official music video',
+        'Global pop hits official music video 2025',
+        'Best pop songs official music video',
+        'Billboard pop official music video',
+        'Dance pop hits official music video',
+        'Synth pop official music video',
+      ],
+      hiphop: [
+        'Hip hop rap hits official music video',
+        'Trap hip hop official music video',
+        'Rap trending official music video',
+        'Old school hip hop official music video',
+        'Melodic rap official music video',
+        'Hip hop Indonesia official music video',
+      ],
+      rnb: [
+        'R&B soul hits official music video',
+        'Chill R&B official music video',
+        'Modern R&B official music video',
+        'Alternative R&B official music video',
+        'Smooth R&B ballad official music video',
+      ],
+      rock: [
+        'Rock hits official music video',
+        'Alternative rock official music video',
+        'Modern rock official music video',
+        'Pop punk rock official music video',
+        'Classic rock official music video',
+        'Rock Indonesia official music video',
+      ],
+      indie: [
+        'Indie pop hits official music video',
+        'Indie Indonesia official music video',
+        'Dream pop indie official music video',
+        'Bedroom pop indie official music video',
+        'Indie rock official music video',
+      ],
+      kpop: [
+        'K-Pop hits official music video',
+        'Kpop MV 2025 official music video',
+        'Best K-Pop official MV',
+        'K-Pop boy group official MV',
+        'K-Pop girl group official MV',
+        'K-R&B K-Indie official music video',
+      ],
+      jpop: [
+        'J-Pop hits official music video',
+        'Japanese pop anime song official music video',
+        'Jpop MV official music video',
+        'J-Rock official music video',
+        'City pop Japanese official music video',
+      ],
+      edm: [
+        'EDM electronic dance hits official music video',
+        'House electronic official music video',
+        'Festival EDM official music video',
+        'Future bass electronic official music video',
+        'Melodic techno house official music video',
+      ],
+      lofi: [
+        'Jazz soul chill official music video',
+        'Lo-fi chill hop official music video',
+        'Neo soul jazz official music video',
+        'Bossa nova chill official music video',
+        'City jazz pop official music video',
+      ],
+      acoustic: [
+        'Lagu galau Indonesia official music video',
+        'Acoustic ballad official music video',
+        'Sad pop acoustic official music video',
+        'Lagu sedih romantis Indonesia official music video',
+        'Piano ballad official music video',
+      ],
+    };
+
+    const pool: string[] = [];
+    const customGenre = genreQueries[genre.toLowerCase()];
+    if (customGenre) {
+      pool.push(...customGenre);
+    } else {
+      for (const s of seeds) {
+        const clean = s.trim();
+        if (clean) {
+          pool.push(`${clean} official music video`);
+        }
+      }
+      pool.push(
+        'Indonesia hits official music video',
+        'Top pop official music video',
+        'Viral music video 2025',
+        'Indie hits official music video',
+        'R&B soul official music video',
+        'Alternative rock official music video',
+        'Lagu terbaru Indonesia official MV',
+        'Global hits official music video',
+        'K-Pop J-Pop hits official MV',
+      );
+    }
+
+    // Shuffle query pool so every refresh/load-more fetches fresh videos
+    for (let i = pool.length - 1; i > 0; i--) {
+      const j = Math.floor(Math.random() * (i + 1));
+      [pool[i], pool[j]] = [pool[j], pool[i]];
+    }
+    const queries = pool.slice(0, 4);
+
+    const batches = await Promise.all(
+      queries.map((q) => this.searchVideos(q, 10).catch(() => [] as Track[])),
+    );
+
+    const seen = new Set<string>(excludeIds);
+    const clips: ShortClip[] = [];
+
+    for (const list of batches) {
+      for (const track of list) {
+        if (seen.has(track.videoId)) continue;
+        seen.add(track.videoId);
+        const dur = track.durationSeconds ?? 180;
+        if (dur < 35 || dur > 600) continue;
+        const clipStartSeconds = Math.max(20, Math.min(75, Math.floor(dur * 0.3)));
+        const clipDurationSeconds = Math.min(
+          25,
+          Math.max(15, dur - clipStartSeconds),
+        );
+        clips.push({
+          ...track,
+          clipStartSeconds,
+          clipDurationSeconds,
+          viewsText: null,
+        });
+        if (clips.length >= limit) break;
+      }
+      if (clips.length >= limit) break;
+    }
+
+    // Fisher-Yates shuffle for fresh feed feel
+    for (let i = clips.length - 1; i > 0; i--) {
+      const j = Math.floor(Math.random() * (i + 1));
+      [clips[i], clips[j]] = [clips[j], clips[i]];
+    }
+
+    return clips;
+  }
+
+  async matchMusicVideo(
+    videoId: string,
+    title: string,
+    artist: string,
+  ): Promise<VideoMatchResponse> {
+    const cached = videoMatchCache.get(videoId);
+    if (cached) return cached;
+
+    try {
+      const own = await this.resolveVideoStream(videoId);
+      if (own.width > 0 && own.height > 0 && own.width !== own.height) {
+        const res: VideoMatchResponse = {
+          sourceVideoId: videoId,
+          matchedVideoId: videoId,
+          title,
+          durationSeconds: own.durationSeconds,
+          hasVideo: true,
+        };
+        videoMatchCache.set(videoId, res);
+        return res;
+      }
+    } catch {
+      // fall through to YTM video search
+    }
+
+    try {
+      const results = await this.searchVideos(
+        `${title.trim()} ${artist.trim()} official music video`,
+        4,
+      );
+      const lowerTitle = title.toLowerCase();
+      const matched =
+        results.find((t) => {
+          const lt = t.title.toLowerCase();
+          return (
+            !lt.includes('reaction') &&
+            !lt.includes('karaoke') &&
+            !lt.includes('tutorial') &&
+            (lt.includes(lowerTitle) ||
+              lowerTitle
+                .split(/\s+/)
+                .slice(0, 2)
+                .some((w) => w.length > 2 && lt.includes(w)))
+          );
+        }) || results[0];
+
+      const res: VideoMatchResponse = matched
+        ? {
+            sourceVideoId: videoId,
+            matchedVideoId: matched.videoId,
+            title: matched.title,
+            durationSeconds: matched.durationSeconds ?? null,
+            hasVideo: true,
+          }
+        : {
+            sourceVideoId: videoId,
+            matchedVideoId: null,
+            title: null,
+            durationSeconds: null,
+            hasVideo: false,
+          };
+      videoMatchCache.set(videoId, res);
+      return res;
+    } catch {
+      const res: VideoMatchResponse = {
+        sourceVideoId: videoId,
+        matchedVideoId: null,
+        title: null,
+        durationSeconds: null,
+        hasVideo: false,
+      };
+      videoMatchCache.set(videoId, res);
+      return res;
+    }
   }
 }

@@ -49,6 +49,16 @@ struct ChartsParams {
 struct RecommendationsParams {
     seeds: Option<String>,
     limit: Option<usize>,
+    genre: Option<String>,
+    exclude: Option<String>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct VideoMatchParams {
+    video_id: String,
+    title: String,
+    artist: Option<String>,
 }
 
 pub async fn start_local_server(app_data_dir: PathBuf) -> Result<u16, String> {
@@ -77,9 +87,13 @@ pub async fn start_local_server(app_data_dir: PathBuf) -> Result<u16, String> {
         .route("/api/artist-by-name", get(get_artist_by_name))
         .route("/api/charts", get(get_charts))
         .route("/api/recommendations", get(get_recommendations))
+        .route("/api/shorts", get(get_shorts))
+        .route("/api/video-match", get(match_music_video))
         .route("/api/lyrics/{video_id}", get(get_lyrics))
         .route("/api/stream/{video_id}", get(get_stream_info))
         .route("/api/audio/{video_id}", get(proxy_audio))
+        .route("/api/shorts-audio/{video_id}", get(proxy_shorts_audio))
+        .route("/api/video/{video_id}", get(proxy_video))
         .route("/api/offline", get(list_offline))
         .route("/api/offline/download", post(download_offline))
         .route("/api/offline/{video_id}", delete(delete_offline))
@@ -199,6 +213,316 @@ async fn get_recommendations(
 async fn get_lyrics(State(state): State<AppState>, Path(video_id): Path<String>) -> Response {
     let res = state.client.get_lyrics(&video_id).await;
     Json(res).into_response()
+}
+
+async fn get_shorts(
+    State(state): State<AppState>,
+    Query(params): Query<RecommendationsParams>,
+) -> Response {
+    let limit = params.limit.unwrap_or(20).clamp(1, 40);
+    let seeds: Vec<String> = params
+        .seeds
+        .unwrap_or_default()
+        .split(',')
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+        .collect();
+
+    let exclude_ids: Vec<String> = params
+        .exclude
+        .unwrap_or_default()
+        .split(',')
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+        .collect();
+
+    match state
+        .client
+        .get_shorts_feed(seeds, limit, params.genre.as_deref(), exclude_ids)
+        .await
+    {
+        Ok(res) => Json(res).into_response(),
+        Err(err) => (StatusCode::BAD_GATEWAY, Json(json!({ "detail": err }))).into_response(),
+    }
+}
+
+async fn match_music_video(
+    State(state): State<AppState>,
+    Query(params): Query<VideoMatchParams>,
+) -> Response {
+    let res = state
+        .client
+        .match_music_video(
+            &params.video_id,
+            &params.title,
+            params.artist.as_deref().unwrap_or(""),
+        )
+        .await;
+    Json(res).into_response()
+}
+
+const VIDEO_CHUNK_CAP: u64 = 1_572_864; // 1.5 MB per Range response for fast unthrottled video start
+const SHORTS_AUDIO_CHUNK_CAP: u64 = 524_288; // 512 KB per Range response for instant Shorts audio start
+
+async fn proxy_shorts_audio(
+    State(state): State<AppState>,
+    Path(video_id): Path<String>,
+    req_headers: HeaderMap,
+) -> Response {
+    // Fast path: if already cached locally, serve from disk immediately
+    let safe_id = sanitize_cache_id(&video_id);
+    let cache_path = state.cache_dir.join(format!("{safe_id}.m4a"));
+    if cache_path.exists() {
+        return serve_local_audio_file(cache_path, "audio/mp4", &req_headers).await;
+    }
+
+    let mut stream = match state.client.resolve_audio_stream(&video_id).await {
+        Ok(s) => s,
+        Err(err) => {
+            return (StatusCode::BAD_GATEWAY, Json(json!({ "detail": err }))).into_response()
+        }
+    };
+
+    let range_hdr = req_headers
+        .get(header::RANGE)
+        .and_then(|v| v.to_str().ok())
+        .map(|s| s.to_string());
+
+    let effective_range = if let Some(ref r) = range_hdr {
+        if let Some(spec) = r.strip_prefix("bytes=") {
+            let mut parts = spec.split('-');
+            let start = parts
+                .next()
+                .and_then(|v| v.parse::<u64>().ok())
+                .unwrap_or(0);
+            let req_end = parts.next().and_then(|v| v.parse::<u64>().ok());
+            let mut end = req_end.unwrap_or_else(|| start.saturating_add(SHORTS_AUDIO_CHUNK_CAP - 1));
+            if end.saturating_sub(start) >= SHORTS_AUDIO_CHUNK_CAP {
+                end = start.saturating_add(SHORTS_AUDIO_CHUNK_CAP - 1);
+            }
+            if let Some(total) = stream.content_length.filter(|&t| t > 0) {
+                end = end.min(total - 1);
+            }
+            format!("bytes={start}-{end}")
+        } else {
+            format!("bytes=0-{}", SHORTS_AUDIO_CHUNK_CAP - 1)
+        }
+    } else {
+        let end = stream
+            .content_length
+            .filter(|&t| t > 0)
+            .map(|t| (t - 1).min(SHORTS_AUDIO_CHUNK_CAP - 1))
+            .unwrap_or(SHORTS_AUDIO_CHUNK_CAP - 1);
+        format!("bytes=0-{end}")
+    };
+
+    let mut upstream = fetch_upstream(
+        &state.client,
+        &stream.audio_url,
+        &stream.user_agent,
+        Some(&effective_range),
+    )
+    .await;
+
+    let needs_retry = match &upstream {
+        Ok(resp) => resp.status() == StatusCode::FORBIDDEN || resp.status() == StatusCode::GONE,
+        Err(_) => true,
+    };
+
+    if needs_retry {
+        state.client.invalidate_stream(&video_id).await;
+        if let Ok(fresh) = state.client.resolve_audio_stream(&video_id).await {
+            stream = fresh;
+            upstream = fetch_upstream(
+                &state.client,
+                &stream.audio_url,
+                &stream.user_agent,
+                Some(&effective_range),
+            )
+            .await;
+        }
+    }
+
+    let resp = match upstream {
+        Ok(r) if r.status().is_success() || r.status() == StatusCode::PARTIAL_CONTENT => r,
+        Ok(r) => {
+            return (
+                StatusCode::BAD_GATEWAY,
+                Json(json!({ "detail": format!("Shorts audio upstream HTTP {}", r.status()) })),
+            )
+                .into_response()
+        }
+        Err(err) => {
+            return (StatusCode::BAD_GATEWAY, Json(json!({ "detail": err }))).into_response()
+        }
+    };
+
+    let status = if range_hdr.is_some() || resp.status() == StatusCode::PARTIAL_CONTENT {
+        StatusCode::PARTIAL_CONTENT
+    } else {
+        StatusCode::OK
+    };
+
+    let content_range = resp
+        .headers()
+        .get(header::CONTENT_RANGE)
+        .and_then(|v| v.to_str().ok())
+        .map(|s| s.to_string());
+
+    let bytes = match resp.bytes().await {
+        Ok(b) => b,
+        Err(err) => {
+            return (
+                StatusCode::BAD_GATEWAY,
+                Json(json!({ "detail": format!("Shorts audio read error: {err}") })),
+            )
+                .into_response()
+        }
+    };
+
+    let mut builder = Response::builder()
+        .status(status)
+        .header(header::ACCEPT_RANGES, HeaderValue::from_static("bytes"))
+        .header(header::CONTENT_LENGTH, bytes.len().to_string());
+
+    if let Ok(hv) = HeaderValue::from_str(&stream.mime_type) {
+        builder = builder.header(header::CONTENT_TYPE, hv);
+    }
+    if let Some(cr) = content_range {
+        if let Ok(hv) = HeaderValue::from_str(&cr) {
+            builder = builder.header(header::CONTENT_RANGE, hv);
+        }
+    }
+
+    builder
+        .body(Body::from(bytes))
+        .unwrap_or_else(|_| (StatusCode::INTERNAL_SERVER_ERROR, "Body error").into_response())
+}
+
+async fn proxy_video(
+    State(state): State<AppState>,
+    Path(video_id): Path<String>,
+    req_headers: HeaderMap,
+) -> Response {
+    let mut stream = match state.client.resolve_video_stream(&video_id).await {
+        Ok(s) => s,
+        Err(err) => {
+            return (StatusCode::BAD_GATEWAY, Json(json!({ "detail": err }))).into_response()
+        }
+    };
+
+    let range_hdr = req_headers
+        .get(header::RANGE)
+        .and_then(|v| v.to_str().ok())
+        .map(|s| s.to_string());
+
+    let effective_range = if let Some(ref r) = range_hdr {
+        if let Some(spec) = r.strip_prefix("bytes=") {
+            let mut parts = spec.split('-');
+            let start = parts
+                .next()
+                .and_then(|v| v.parse::<u64>().ok())
+                .unwrap_or(0);
+            let req_end = parts.next().and_then(|v| v.parse::<u64>().ok());
+            let mut end = req_end.unwrap_or_else(|| start.saturating_add(VIDEO_CHUNK_CAP - 1));
+            if end.saturating_sub(start) >= VIDEO_CHUNK_CAP {
+                end = start.saturating_add(VIDEO_CHUNK_CAP - 1);
+            }
+            if let Some(total) = stream.content_length.filter(|&t| t > 0) {
+                end = end.min(total - 1);
+            }
+            format!("bytes={start}-{end}")
+        } else {
+            format!("bytes=0-{}", VIDEO_CHUNK_CAP - 1)
+        }
+    } else {
+        let end = stream
+            .content_length
+            .filter(|&t| t > 0)
+            .map(|t| (t - 1).min(VIDEO_CHUNK_CAP - 1))
+            .unwrap_or(VIDEO_CHUNK_CAP - 1);
+        format!("bytes=0-{end}")
+    };
+
+    let mut upstream = fetch_upstream(
+        &state.client,
+        &stream.video_url,
+        &stream.user_agent,
+        Some(&effective_range),
+    )
+    .await;
+
+    let needs_retry = match &upstream {
+        Ok(resp) => resp.status() == StatusCode::FORBIDDEN || resp.status() == StatusCode::GONE,
+        Err(_) => true,
+    };
+
+    if needs_retry {
+        state.client.invalidate_video_stream(&video_id).await;
+        if let Ok(fresh) = state.client.resolve_video_stream(&video_id).await {
+            stream = fresh;
+            upstream = fetch_upstream(
+                &state.client,
+                &stream.video_url,
+                &stream.user_agent,
+                Some(&effective_range),
+            )
+            .await;
+        }
+    }
+
+    let resp = match upstream {
+        Ok(r) if r.status().is_success() || r.status() == StatusCode::PARTIAL_CONTENT => r,
+        Ok(r) => {
+            return (
+                StatusCode::BAD_GATEWAY,
+                Json(json!({ "detail": format!("Video upstream HTTP {}", r.status()) })),
+            )
+                .into_response()
+        }
+        Err(err) => {
+            return (StatusCode::BAD_GATEWAY, Json(json!({ "detail": err }))).into_response()
+        }
+    };
+
+    let status = if range_hdr.is_some() || resp.status() == StatusCode::PARTIAL_CONTENT {
+        StatusCode::PARTIAL_CONTENT
+    } else {
+        StatusCode::OK
+    };
+
+    let content_range = resp
+        .headers()
+        .get(header::CONTENT_RANGE)
+        .and_then(|v| v.to_str().ok())
+        .map(|s| s.to_string());
+
+    let bytes = match resp.bytes().await {
+        Ok(b) => b,
+        Err(err) => {
+            return (
+                StatusCode::BAD_GATEWAY,
+                Json(json!({ "detail": format!("Video read error: {err}") })),
+            )
+                .into_response()
+        }
+    };
+
+    let mut builder = Response::builder()
+        .status(status)
+        .header(header::ACCEPT_RANGES, HeaderValue::from_static("bytes"))
+        .header(header::CONTENT_TYPE, HeaderValue::from_static("video/mp4"))
+        .header(header::CONTENT_LENGTH, bytes.len().to_string());
+
+    if let Some(cr) = content_range {
+        if let Ok(hv) = HeaderValue::from_str(&cr) {
+            builder = builder.header(header::CONTENT_RANGE, hv);
+        }
+    }
+
+    builder
+        .body(Body::from(bytes))
+        .unwrap_or_else(|_| (StatusCode::INTERNAL_SERVER_ERROR, "Body error").into_response())
 }
 
 async fn get_stream_info(State(state): State<AppState>, Path(video_id): Path<String>) -> Response {
